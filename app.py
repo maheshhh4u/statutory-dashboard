@@ -8518,8 +8518,56 @@ def save_call():
                 print(f"  RC duration fetch failed: {err}")
         threading.Thread(target=_bg_duration, args=(phone, reg, page, ts), daemon=True).start()
 
+    # 7) Meeting booked -> email the team (background; never blocks or breaks saving the call)
+    if outcome == "Meeting secured":
+        threading.Thread(target=_send_meeting_notification,
+                         args=(reg, name or str((data.get("charity") or {}).get("name", "")), caller,
+                               phone, notes, ts, fu_at), daemon=True).start()
+
     return jsonify({"ok": True, "synced_to_maximizer": synced, "sync_error": sync_error,
                     "rc_duration_pending": fetch_rc_duration})
+
+# ── Meeting-booked notification email (v2.96) ────────────────────────────────
+# When a caller saves a call with the outcome "Meeting secured", email the team.
+# Uses the same SMTP settings as the rest of the app (SMTP_HOST / SMTP_USER / SMTP_PASS / SMTP_FROM).
+# Recipients come from the MEETING_NOTIFY_TO environment variable (comma-separated). If it is
+# empty, nothing is sent. Runs in a background thread and never affects saving the call.
+MEETING_NOTIFY_TO = os.environ.get("MEETING_NOTIFY_TO", "")
+
+def _send_meeting_notification(reg, name, caller, phone, notes, ts_utc, follow_up_at):
+    try:
+        to = [a.strip() for a in MEETING_NOTIFY_TO.split(",") if a.strip()]
+        if not to:
+            print("[meeting-notify] MEETING_NOTIFY_TO is not set - no email sent"); return
+        if not _smtp_configured():
+            print("[meeting-notify] SMTP is not configured - no email sent"); return
+        when = utc_to_display_str(ts_utc) if ts_utc else ""
+        fu = utc_to_display_str(follow_up_at) if follow_up_at else ""
+        who = name or f"Charity {reg}"
+        lines = [f"A meeting has been booked.", "",
+                 f"Charity:        {who}",
+                 f"Reg number:     {reg}",
+                 f"Booked by:      {caller}",
+                 f"Call logged at: {when} ({get_display_tz_name()})"]
+        if phone: lines.append(f"Phone used:     {phone}")
+        if fu:    lines.append(f"Follow-up due:  {fu}")
+        lines += ["", "Call notes:", notes or "(none)", "", "- Sent automatically by the 9 Mountains Prospect Generator"]
+        msg = MIMEMultipart()
+        msg["From"] = formataddr((SMTP_FROM_NAME, SMTP_FROM))
+        msg["To"] = ", ".join(to)
+        msg["Subject"] = f"Meeting booked: {who} ({reg}) - {caller}"
+        msg.attach(MIMEText("\n".join(lines), "plain", "utf-8"))
+        if SMTP_PORT == 465:
+            srv = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=30)
+        else:
+            srv = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30)
+            srv.ehlo(); srv.starttls(); srv.ehlo()
+        srv.login(SMTP_USER, SMTP_PASS)
+        srv.sendmail(SMTP_FROM, to, msg.as_string())
+        srv.quit()
+        print(f"[meeting-notify] sent for {reg} to {len(to)} recipient(s)")
+    except Exception as e:
+        print(f"[meeting-notify] FAILED for {reg}: {str(e)[:200]}")
 
 # ── Retry cooldown for "didn't get through" outcomes ─────────────────────────
 # No Answer / Voicemail / Busy / Engaged all mean the charity was never
