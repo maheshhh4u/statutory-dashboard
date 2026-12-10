@@ -5825,7 +5825,7 @@ def custom_report_run():
 # ── Data model browser (Stage 1: read-only) ────────────────────────────────
 # Config/plumbing tables are hidden: they hold app settings rather than
 # anything you'd report on, and listing them just adds noise.
-_MODEL_HIDDEN_TABLES = {"app_settings", "column_presets", "sqlite_sequence"}
+_MODEL_HIDDEN_TABLES = {"app_settings", "column_presets", "sqlite_sequence", "notify_settings"}
 
 def _model_table_names():
     rows = db_query("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name") or []
@@ -8527,24 +8527,87 @@ def save_call():
     return jsonify({"ok": True, "synced_to_maximizer": synced, "sync_error": sync_error,
                     "rc_duration_pending": fetch_rc_duration})
 
-# ── Meeting-booked notification email (v2.96) ────────────────────────────────
+# ── Meeting-booked notification email (v2.97: settings live in the app) ─────
 # When a caller saves a call with the outcome "Meeting secured", email the team.
-# Uses the same SMTP settings as the rest of the app (SMTP_HOST / SMTP_USER / SMTP_PASS / SMTP_FROM).
-# Recipients come from the MEETING_NOTIFY_TO environment variable (comma-separated). If it is
-# empty, nothing is sent. Runs in a background thread and never affects saving the call.
+# An administrator edits the settings in Settings -> Notifications; they are kept in the
+# notify_settings table (the SMTP key encrypted). Anything not saved there falls back to the
+# environment variables (SMTP_*, MEETING_NOTIFY_TO) so the earlier setup keeps working.
+# Read from the database on every use: the 2 gunicorn workers each keep their own in-memory
+# copy of everything else, so a cached value could be stale in the other worker.
 MEETING_NOTIFY_TO = os.environ.get("MEETING_NOTIFY_TO", "")
+
+def _notify_saved():
+    out = {}
+    try:
+        db_exec("CREATE TABLE IF NOT EXISTS notify_settings (key TEXT PRIMARY KEY, value TEXT)")
+        for k, v in (db_query("SELECT key, value FROM notify_settings") or []):
+            out[k] = "" if v is None else str(v)
+    except Exception as e:
+        print(f"[notify] could not read settings: {str(e)[:120]}")
+    return out
+
+def _notify_cfg():
+    """Effective settings: saved in the app wins, otherwise the environment variables."""
+    s = _notify_saved()
+    def pick(key, env_value):
+        return s[key] if key in s else env_value
+    try:
+        port = int(pick("smtp_port", SMTP_PORT) or 587)
+    except Exception:
+        port = 587
+    sec = (pick("smtp_security", "") or "").lower()
+    if sec not in ("starttls", "ssl", "none"):
+        sec = "ssl" if port == 465 else "starttls"
+    pw = _email_decrypt(s.get("smtp_pass_enc", "")) if s.get("smtp_pass_enc") else ""
+    user = pick("smtp_user", SMTP_USER)
+    # the server's own key is only used while the login and server are still the server's own
+    env_pw = SMTP_PASS if (pick("smtp_user", SMTP_USER) == SMTP_USER and pick("smtp_host", SMTP_HOST) == SMTP_HOST) else ""
+    return {
+        "enabled": s.get("enabled", "1") != "0",
+        "to": [a.strip() for a in str(pick("to", MEETING_NOTIFY_TO)).replace(";", ",").replace("\n", ",").split(",") if a.strip()],
+        "host": pick("smtp_host", SMTP_HOST), "port": port, "security": sec,
+        "user": user, "password": pw or env_pw,
+        "from": pick("smtp_from", SMTP_FROM) or user,
+        "from_name": pick("smtp_from_name", SMTP_FROM_NAME) or "9 Mountains",
+        "key_source": "app" if pw else ("server" if env_pw else "none"),
+    }
+
+def _notify_ready(cfg):
+    return bool(cfg["host"] and cfg["user"] and cfg["password"] and cfg["from"])
+
+def _notify_send(cfg, to, subject, body):
+    msg = MIMEMultipart()
+    msg["From"] = formataddr((cfg["from_name"], cfg["from"]))
+    msg["To"] = ", ".join(to)
+    msg["Subject"] = subject
+    msg.attach(MIMEText(body, "plain", "utf-8"))
+    if cfg["security"] == "ssl":
+        srv = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=30)
+    else:
+        srv = smtplib.SMTP(cfg["host"], cfg["port"], timeout=30)
+        srv.ehlo()
+        if cfg["security"] == "starttls":
+            srv.starttls(); srv.ehlo()
+    try:
+        srv.login(cfg["user"], cfg["password"])
+        srv.sendmail(cfg["from"], to, msg.as_string())
+    finally:
+        try: srv.quit()
+        except Exception: pass
 
 def _send_meeting_notification(reg, name, caller, phone, notes, ts_utc, follow_up_at):
     try:
-        to = [a.strip() for a in MEETING_NOTIFY_TO.split(",") if a.strip()]
-        if not to:
-            print("[meeting-notify] MEETING_NOTIFY_TO is not set - no email sent"); return
-        if not _smtp_configured():
-            print("[meeting-notify] SMTP is not configured - no email sent"); return
+        cfg = _notify_cfg()
+        if not cfg["enabled"]:
+            print("[meeting-notify] switched off in Settings - no email sent"); return
+        if not cfg["to"]:
+            print("[meeting-notify] no recipients set - no email sent"); return
+        if not _notify_ready(cfg):
+            print("[meeting-notify] email server not fully set up - no email sent"); return
         when = utc_to_display_str(ts_utc) if ts_utc else ""
         fu = utc_to_display_str(follow_up_at) if follow_up_at else ""
         who = name or f"Charity {reg}"
-        lines = [f"A meeting has been booked.", "",
+        lines = ["A meeting has been booked.", "",
                  f"Charity:        {who}",
                  f"Reg number:     {reg}",
                  f"Booked by:      {caller}",
@@ -8552,22 +8615,117 @@ def _send_meeting_notification(reg, name, caller, phone, notes, ts_utc, follow_u
         if phone: lines.append(f"Phone used:     {phone}")
         if fu:    lines.append(f"Follow-up due:  {fu}")
         lines += ["", "Call notes:", notes or "(none)", "", "- Sent automatically by the 9 Mountains Prospect Generator"]
-        msg = MIMEMultipart()
-        msg["From"] = formataddr((SMTP_FROM_NAME, SMTP_FROM))
-        msg["To"] = ", ".join(to)
-        msg["Subject"] = f"Meeting booked: {who} ({reg}) - {caller}"
-        msg.attach(MIMEText("\n".join(lines), "plain", "utf-8"))
-        if SMTP_PORT == 465:
-            srv = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=30)
-        else:
-            srv = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30)
-            srv.ehlo(); srv.starttls(); srv.ehlo()
-        srv.login(SMTP_USER, SMTP_PASS)
-        srv.sendmail(SMTP_FROM, to, msg.as_string())
-        srv.quit()
-        print(f"[meeting-notify] sent for {reg} to {len(to)} recipient(s)")
+        _notify_send(cfg, cfg["to"], f"Meeting booked: {who} ({reg}) - {caller}", "\n".join(lines))
+        print(f"[meeting-notify] sent for {reg} to {len(cfg['to'])} recipient(s)")
     except Exception as e:
         print(f"[meeting-notify] FAILED for {reg}: {str(e)[:200]}")
+
+def _notify_clean_recipients(raw):
+    """Split on commas / semicolons / new lines; returns (clean list, first bad entry or '')."""
+    import re as _re
+    good, seen = [], set()
+    for a in _re.split(r"[,;\n\r]+", str(raw or "")):
+        a = a.strip()
+        if not a: continue
+        if not _re.match(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$", a):
+            return good, a
+        if a.lower() not in seen:
+            seen.add(a.lower()); good.append(a)
+    return good, ""
+
+@app.route("/api/admin/notify_settings", methods=["GET"])
+def api_notify_settings_get():
+    if not current_user():
+        return jsonify({"ok": False, "error": "Not signed in"}), 401
+    if not current_user_is_admin():
+        return jsonify({"ok": False, "error": "Administrators only."}), 403
+    c = _notify_cfg()
+    st = _email_crypto_status()
+    return jsonify({"ok": True, "settings": {
+        "enabled": c["enabled"], "to": ", ".join(c["to"]),
+        "smtp_host": c["host"], "smtp_port": c["port"], "smtp_security": c["security"],
+        "smtp_user": c["user"], "smtp_from": c["from"], "smtp_from_name": c["from_name"],
+        "has_password": c["key_source"] != "none", "key_source": c["key_source"],
+        "encryption_available": st["ok"], "encryption_detail": st["detail"]}})
+
+@app.route("/api/admin/notify_settings", methods=["POST"])
+def api_notify_settings_save():
+    if not current_user():
+        return jsonify({"ok": False, "error": "Not signed in"}), 401
+    if not current_user_is_admin():
+        return jsonify({"ok": False, "error": "Administrators only."}), 403
+    d = request.json or {}
+    to, bad = _notify_clean_recipients(d.get("to", ""))
+    if bad:
+        return jsonify({"ok": False, "error": f"'{bad[:80]}' doesn't look like an email address."}), 400
+    host = str(d.get("smtp_host", "")).strip()[:200]
+    user = str(d.get("smtp_user", "")).strip()[:200]
+    frm = str(d.get("smtp_from", "")).strip()[:200]
+    if frm and "@" not in frm:
+        return jsonify({"ok": False, "error": "The sender address doesn't look like an email address."}), 400
+    try:
+        port = max(1, min(65535, int(d.get("smtp_port") or 587)))
+    except Exception:
+        return jsonify({"ok": False, "error": "The port must be a number (for example 587)."}), 400
+    sec = str(d.get("smtp_security", "starttls")).lower()
+    if sec not in ("starttls", "ssl", "none"):
+        sec = "starttls"
+    pw = str(d.get("password", "")).strip()
+    if pw:
+        st = _email_crypto_status()
+        if not st["ok"]:
+            return jsonify({"ok": False, "error": "Can't store the key securely yet.",
+                            "detail": st["detail"]}), 400
+    _notify_saved()   # makes sure the table exists
+    rows = {"enabled": "1" if d.get("enabled", True) else "0", "to": ", ".join(to),
+            "smtp_host": host, "smtp_port": str(port), "smtp_security": sec,
+            "smtp_user": user, "smtp_from": frm,
+            "smtp_from_name": str(d.get("smtp_from_name", "")).strip()[:80]}
+    if pw:
+        rows["smtp_pass_enc"] = _email_encrypt(pw)
+        if not rows["smtp_pass_enc"]:
+            return jsonify({"ok": False, "error": "Could not encrypt the key - nothing was saved."}), 400
+    elif str(d.get("clear_password", "")) == "1":
+        rows["smtp_pass_enc"] = ""
+    for k, v in rows.items():
+        db_exec("INSERT OR REPLACE INTO notify_settings(key,value) VALUES(?,?)", (k, v))
+    print(f"[notify] settings saved by {current_user()} ({len(to)} recipient(s))")
+    return jsonify({"ok": True})
+
+@app.route("/api/admin/notify_test", methods=["POST"])
+def api_notify_test():
+    """Sends one clearly-marked test email using the SAVED settings (save first)."""
+    if not current_user():
+        return jsonify({"ok": False, "error": "Not signed in"}), 401
+    if not current_user_is_admin():
+        return jsonify({"ok": False, "error": "Administrators only."}), 403
+    c = _notify_cfg()
+    only, bad = _notify_clean_recipients((request.json or {}).get("to", ""))
+    if bad:
+        return jsonify({"ok": False, "error": f"'{bad[:80]}' doesn't look like an email address."}), 400
+    to = only or c["to"]
+    if not to:
+        return jsonify({"ok": False, "error": "Add at least one recipient and Save first."}), 400
+    if not _notify_ready(c):
+        return jsonify({"ok": False, "error": "Fill in the server, login, key and sender address, then Save first."}), 400
+    try:
+        _notify_send(c, to, "TEST - 9 Mountains meeting notification",
+                     "This is a test of the meeting-booked notification.\n\n"
+                     "If you can read this, the email settings in the Prospect Generator work. "
+                     "Nothing was booked and no data was changed.\n\n"
+                     f"Sent by: {current_user()}\n- 9 Mountains Prospect Generator")
+    except Exception as e:
+        m = str(e)[:300]
+        hint = ""
+        low = m.lower()
+        if "535" in m or "authentication" in low:
+            hint = "The server rejected the login or key. Paste the SMTP key again as plain text (no spaces) and Save."
+        elif "timed out" in low or "unreachable" in low or "refused" in low:
+            hint = "Could not reach the server. Check the server name and port (Brevo: smtp-relay.brevo.com, 587, STARTTLS)."
+        elif "sender" in low or "not verified" in low or "not valid" in low:
+            hint = "The sender address may not be verified with your email provider."
+        return jsonify({"ok": False, "error": f"Send failed: {m}", "hint": hint}), 400
+    return jsonify({"ok": True, "message": f"Test email sent to {', '.join(to)}."})
 
 # ── Retry cooldown for "didn't get through" outcomes ─────────────────────────
 # No Answer / Voicemail / Busy / Engaged all mean the charity was never

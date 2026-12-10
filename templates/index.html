@@ -2482,13 +2482,15 @@ select:focus{outline:none;border-color:var(--green)}
   <div class="modal" style="max-width:540px;max-height:85vh;overflow-y:auto">
     <h3>⚙ Settings</h3>
 
-    <div style="display:flex;gap:4px;border-bottom:2px solid var(--s2);margin-bottom:16px">
+    <div style="display:flex;flex-wrap:wrap;gap:4px;border-bottom:2px solid var(--s2);margin-bottom:16px">
       <button type="button" class="admin-tab-btn active" id="admin-tab-btn-timezone" onclick="switchAdminTab('timezone')"
         style="background:none;border:none;padding:9px 14px;font-size:13px;font-weight:700;cursor:pointer;color:var(--navy);border-bottom:2px solid var(--navy);margin-bottom:-2px">🌍 Timezone</button>
       <button type="button" class="admin-tab-btn" id="admin-tab-btn-intel" onclick="switchAdminTab('intel')"
         style="background:none;border:none;padding:9px 14px;font-size:13px;font-weight:700;cursor:pointer;color:var(--t3);border-bottom:2px solid transparent;margin-bottom:-2px">&#129504; Intelligence DB</button>
       <button type="button" class="admin-tab-btn" id="admin-tab-btn-email" onclick="switchAdminTab('email')"
         style="background:none;border:none;padding:9px 14px;font-size:13px;font-weight:700;cursor:pointer;color:var(--t3);border-bottom:2px solid transparent;margin-bottom:-2px">&#9993; Email</button>
+      <button type="button" class="admin-tab-btn" id="admin-tab-btn-notify" onclick="switchAdminTab('notify')"
+        style="background:none;border:none;padding:9px 14px;font-size:13px;font-weight:700;cursor:pointer;color:var(--t3);border-bottom:2px solid transparent;margin-bottom:-2px">&#128276; Notifications</button>
       <button type="button" class="admin-tab-btn" id="admin-tab-btn-aidocs" onclick="switchAdminTab('aidocs')"
         style="background:none;border:none;padding:9px 14px;font-size:13px;font-weight:700;cursor:pointer;color:var(--t3);border-bottom:2px solid transparent;margin-bottom:-2px">🧠 AI Documents</button>
       <button type="button" class="admin-tab-btn" id="admin-tab-btn-appearance" onclick="switchAdminTab('appearance')"
@@ -2573,6 +2575,43 @@ select:focus{outline:none;border-color:var(--green)}
         <p style="margin:6px 0 0">The Graph API app registration already requested from IT solves both at once &mdash; it sends
         over HTTPS, so Render doesn&rsquo;t block it, and it&rsquo;s the method Microsoft actually supports.</p>
       </div>
+    </div>
+    <div id="admin-tab-panel-notify" style="display:none">
+      <p style="font-size:13px;color:var(--t2);margin:0 0 8px">
+        When a caller saves a call as <strong>Meeting Secured</strong>, an email goes to the people below.
+        This is for the whole team, so only administrators can see or change it.
+      </p>
+      <div id="nt-warn" style="display:none;font-size:12px;background:var(--goldl);border:1px solid var(--gold);border-radius:6px;padding:8px 10px;margin-bottom:10px"></div>
+      <div style="display:grid;grid-template-columns:150px 1fr;gap:8px 10px;align-items:center;max-width:560px;font-size:13px">
+        <label>Send emails</label>
+        <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="nt-enabled" checked> Switched on</label>
+        <label style="align-self:start;padding-top:6px">Send to</label>
+        <div><textarea id="nt-to" rows="3" placeholder="one or more addresses, separated by commas or new lines" style="width:100%"></textarea></div>
+        <div style="grid-column:1/-1;border-top:1px solid var(--border);margin:6px 0 2px;padding-top:8px;font-size:11px;font-weight:700;color:var(--t3);text-transform:uppercase">Email server (SMTP)</div>
+        <label>Quick setup</label>
+        <select id="nt-preset" onchange="applyNotifyPreset(this.value)">
+          <option value="">Choose a provider&hellip;</option>
+          <option value="brevo">Brevo (smtp-relay.brevo.com)</option>
+        </select>
+        <label>Server</label><input id="nt-host" placeholder="smtp-relay.brevo.com" autocomplete="off">
+        <label>Port &amp; security</label>
+        <div style="display:flex;gap:8px"><input id="nt-port" placeholder="587" style="width:90px" autocomplete="off">
+          <select id="nt-sec"><option value="starttls">STARTTLS</option><option value="ssl">SSL/TLS</option><option value="none">None</option></select></div>
+        <label>Login</label><input id="nt-user" placeholder="SMTP login from your provider" autocomplete="off">
+        <label>Key / password</label><input id="nt-pass" type="password" placeholder="leave blank to keep the saved one" autocomplete="new-password">
+        <label>Sender address</label><input id="nt-from" placeholder="info@9mountains.co.uk" autocomplete="off">
+        <label>Sender name</label><input id="nt-fromname" placeholder="9 Mountains" autocomplete="off">
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+        <button class="btn btn-green btn-sm" onclick="saveNotifySettings()">Save</button>
+        <button class="btn btn-outline btn-sm" onclick="testNotifyEmail()">&#9993; Send test email</button>
+        <button class="btn btn-outline btn-sm" style="color:var(--red)" onclick="clearNotifyKey()">Clear saved key</button>
+      </div>
+      <div id="nt-status" style="font-size:12.5px;margin-top:10px;min-height:18px"></div>
+      <p style="font-size:11.5px;color:var(--t3);margin:10px 0 0;line-height:1.5">
+        The key is stored encrypted and is never shown again once saved. &ldquo;Send test email&rdquo; uses what is
+        <em>saved</em>, so press Save first. The test goes to the &ldquo;Send to&rdquo; list.
+      </p>
     </div>
     <div id="admin-tab-panel-aidocs" style="display:none">
       <p style="font-size:13px;color:var(--t2);margin:0 0 12px">
@@ -7864,6 +7903,10 @@ const APP_NAME = "9 Mountains Prospecting & Cold-Calling Dashboard";
 // Newest first. Bump the decimal for routine releases; reserve a major bump (2.0)
 // for a genuinely big release. Each entry: {v, date, title, changes:[...]}.
 const CHANGELOG = [
+  {v:"2.97",date:"2026-12-10",title:"Meeting-booked emails: settings inside the app",changes:[
+      "New \u201C\uD83D\uDD14 Notifications\u201D tab in Settings (administrators only): switch the meeting-booked email on or off, choose who receives it, and enter the email server details. No server access needed to change them.",
+      "The email key is stored encrypted and never shown again. A \u201CSend test email\u201D button checks the saved settings. The Settings tabs now wrap onto a second line instead of being cut off."
+    ]},
   {v:"2.95",date:"2026-11-25",title:"Advanced Search: Accounts filter, smarter Ask AI",changes:[
       "New \u201CAccounts\u201D filter in Advanced Search: Any / Has filed accounts / Never filed accounts. Saved searches and the Manage Saved Searches editor include it.",
       "Ask AI now understands registration dates and accounts \u2014 e.g. \u201Cnewly registered charities running for 2 years that have filed accounts\u201D fills Registered From/To and Accounts.",
@@ -13319,7 +13362,7 @@ function loadUsers(){
 }
 
 function switchAdminTab(tab){
-  const tabs=['timezone','intel','email','aidocs','appearance','sql','dropdowns'];
+  const tabs=['timezone','intel','email','notify','aidocs','appearance','sql','dropdowns'];
   tabs.forEach(t=>{
     const panel=document.getElementById('admin-tab-panel-'+t);
     const btn=document.getElementById('admin-tab-btn-'+t);
@@ -13335,7 +13378,78 @@ function switchAdminTab(tab){
   const modalBox=document.querySelector('#admin-modal .modal');
   if(modalBox) modalBox.style.maxWidth=(tab==='dropdowns')?'min(960px,94vw)':((tab==='sql')?'820px':'540px');
   if(tab==='dropdowns') loadDropdownOptionsTab();
+  if(tab==='notify') loadNotifySettings();
 }
+// ── Notifications settings (admin) ─────────────────────────────────────────
+function applyNotifyPreset(key){
+  if(key!=='brevo') return;
+  const set=(id,v)=>{ const e=document.getElementById(id); if(e) e.value=v; };
+  set('nt-host','smtp-relay.brevo.com'); set('nt-port',587); set('nt-sec','starttls');
+  notifyStatus('Brevo: use the SMTP login and key from Brevo (Settings \u2192 SMTP &amp; API), and make sure the sender address is verified there.','ok');
+}
+function notifyStatus(msg, kind){
+  const st=document.getElementById('nt-status'); if(!st) return;
+  st.innerHTML=msg;
+  st.style.color = kind==='ok' ? 'var(--green)' : (kind==='warn' ? 'var(--orange)' : 'var(--red)');
+}
+function loadNotifySettings(){
+  fetch('/api/admin/notify_settings').then(r=>r.json()).then(d=>{
+    if(!d.ok){ notifyStatus('\u26a0 '+esc(d.error||'Could not load'),'err'); return; }
+    const c=d.settings||{};
+    const set=(id,v)=>{ const e=document.getElementById(id); if(e) e.value=(v===undefined||v===null)?'':v; };
+    const en=document.getElementById('nt-enabled'); if(en) en.checked=!!c.enabled;
+    set('nt-to',(c.to||'').split(',').map(s=>s.trim()).filter(Boolean).join('\n'));
+    set('nt-host',c.smtp_host); set('nt-port',c.smtp_port); set('nt-sec',c.smtp_security);
+    set('nt-user',c.smtp_user); set('nt-from',c.smtp_from); set('nt-fromname',c.smtp_from_name);
+    const pw=document.getElementById('nt-pass');
+    if(pw){ pw.value=''; pw.placeholder = c.has_password
+      ? (c.key_source==='server' ? 'using the key set on the server \u2014 type here to replace it' : 'saved \u2014 leave blank to keep it')
+      : 'paste the SMTP key'; }
+    const warn=document.getElementById('nt-warn');
+    if(warn){
+      if(!c.encryption_available){
+        warn.style.display='block';
+        warn.innerHTML='<strong>\u26a0 The key can\u2019t be stored securely yet.</strong><br>'+esc(c.encryption_detail||'Server encryption is unavailable.');
+      } else warn.style.display='none';
+    }
+  }).catch(()=>{});
+}
+function notifyPayload(){
+  const g=id=>(document.getElementById(id)||{}).value||'';
+  return {enabled:!!(document.getElementById('nt-enabled')||{}).checked, to:g('nt-to'),
+          smtp_host:g('nt-host'), smtp_port:g('nt-port'), smtp_security:g('nt-sec'),
+          smtp_user:g('nt-user'), password:g('nt-pass'), smtp_from:g('nt-from'), smtp_from_name:g('nt-fromname')};
+}
+function saveNotifySettings(){
+  notifyStatus('Saving\u2026','warn');
+  fetch('/api/admin/notify_settings',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(notifyPayload())}).then(r=>r.json()).then(d=>{
+      if(!d.ok){
+        notifyStatus('\u26a0 '+esc(d.error||'Could not save')+(d.detail?'<br><span style="color:var(--t2)">'+esc(d.detail)+'</span>':''),'err');
+        return;
+      }
+      notifyStatus('\u2713 Saved. Press \u201cSend test email\u201d to check it works.','ok');
+      loadNotifySettings();
+    }).catch(e=>notifyStatus('\u26a0 '+esc(e.message),'err'));
+}
+function clearNotifyKey(){
+  if(!confirm('Remove the saved SMTP key? Emails will stop until a new key is saved.')) return;
+  const body=Object.assign(notifyPayload(),{clear_password:'1',password:''});
+  fetch('/api/admin/notify_settings',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(body)}).then(r=>r.json()).then(d=>{
+      if(!d.ok){ notifyStatus('\u26a0 '+esc(d.error||'Could not clear'),'err'); return; }
+      notifyStatus('\u2713 Key removed.','ok'); loadNotifySettings();
+    }).catch(e=>notifyStatus('\u26a0 '+esc(e.message),'err'));
+}
+function testNotifyEmail(){
+  notifyStatus('Sending a test email\u2026','warn');
+  fetch('/api/admin/notify_test',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+    .then(r=>r.json()).then(d=>{
+      if(d.ok){ notifyStatus('\u2713 '+esc(d.message),'ok'); return; }
+      notifyStatus('\u26a0 '+esc(d.error||'Test failed')+(d.hint?'<br><span style="color:var(--t2)">'+esc(d.hint)+'</span>':''),'err');
+    }).catch(e=>notifyStatus('\u26a0 '+esc(e.message),'err'));
+}
+
 // ── Admin: Call Outcome / Stage dropdown management ──────────────────────────
 const ICON_PICKER_EMOJIS=['✓','✗','⚠','★','⏱','📞','☎️','📱','📵','📴','💬','📧','✉️','📨','📩','💌','🔔','🔕',
   '💷','💰','💵','📅','📆','🕐','📋','📝','🤝','👔','👍','👎','😊','🙂','😐','😞','🔥','⭐','🎯','📌','🚫','⛔',
