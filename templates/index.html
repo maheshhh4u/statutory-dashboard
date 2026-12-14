@@ -7903,6 +7903,9 @@ const APP_NAME = "9 Mountains Prospecting & Cold-Calling Dashboard";
 // Newest first. Bump the decimal for routine releases; reserve a major bump (2.0)
 // for a genuinely big release. Each entry: {v, date, title, changes:[...]}.
 const CHANGELOG = [
+  {v:"3.1",date:"2026-12-14",title:"Call History: admin Test email button",changes:[
+      "In Daily Calling \u2192 Call History, administrators now see a \u201C\u2709 Test email\u201D button under the Stage of every charity set to Meeting secured. It sends a TEST copy of the meeting email, built from that charity\u2019s real call, to an address you type. The team is not emailed."
+    ]},
   {v:"3.0",date:"2026-12-14",title:"Meeting email also fires when the Stage is set to Meeting secured",changes:[
       "The team email is now sent when either the call outcome OR the charity\u2019s Stage becomes \u201CMeeting secured\u201D. It is sent once per charity (not again for 14 days), about a minute after, so call notes saved straight after are included.",
       "In Call History, the admin \u201C\u2709 Test email\u201D button now also shows on the latest call of any charity whose Stage is Meeting secured."
@@ -15198,7 +15201,7 @@ function loadCallHistoryList(page){
   fetch('/api/call_history_list?'+qs)
     .then(r=>r.json()).then(d=>{
       if(d.error){ body.innerHTML='<tr><td colspan="26" style="text-align:center;padding:30px"><div class="err-box">⚠ '+esc(d.error)+'</div></td></tr>'; return; }
-      historyData=d.charities||[];
+      window._histIsAdmin=!!d.is_admin; historyData=d.charities||[];
       historyTotal=d.total_filtered||d.total_called||0;
       fillHistoryFacets(d.facets||{});
       mergeHistoryIntoCalling(historyData);
@@ -15800,7 +15803,7 @@ function callingRowHtml(c, i, opts){
     <td data-col="source"><span class="src-chip">${esc(c.source||'')}</span></td>
     ${detailCell}
     <td data-col="outcome" class="fu-outcome-cell">${outcomeChip(c.outcome||c.latest_outcome)}</td>
-    <td data-col="stage">${sSelect('calling',c.reg_number)}</td>
+    <td data-col="stage">${sSelect('calling',c.reg_number)}${(opts&&opts.history&&window._histIsAdmin&&String(c.stage||statuses['calling|'+c.reg_number]||'').toLowerCase()==='meeting secured')?`<div style="margin-top:4px"><button class="btn btn-outline btn-sm" title="Admin: send a TEST copy of the meeting email for this charity to an address you choose (the team is not emailed)" data-reg="${esc(c.reg_number)}" data-ts="" onclick="sendMeetingPreview(this)">&#9993; Test email</button></div>`:''}</td>
     <td data-col="comment">${cmBox('calling',c.reg_number)}</td>
     <td data-col="called">${cBtn('calling',c.reg_number,c.name||'')}</td>
     <td data-col="newsletter" style="text-align:center"><input type="checkbox" class="nl-cb" ${newsletterFlags[c.reg_number]?'checked':''} onchange="toggleNewsletter('${esc(c.reg_number)}',this)" title="Newsletter opt-in"></td>

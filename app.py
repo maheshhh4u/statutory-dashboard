@@ -11452,7 +11452,7 @@ def api_call_history_list():
         return jsonify({"charities": page_rows, "count": len(page_rows),
                         "facets": {k: sorted(x for x in v if x) for k, v in facets.items()},
                         "total_called": total, "total_filtered": total,
-                        "offset": offset, "limit": limit})
+                        "offset": offset, "limit": limit, "is_admin": bool(current_user_is_admin())})
     except Exception as e:
         print(f"  /api/call_history_list error: {e}")
         import traceback; traceback.print_exc()
