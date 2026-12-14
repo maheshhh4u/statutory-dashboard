@@ -7903,6 +7903,10 @@ const APP_NAME = "9 Mountains Prospecting & Cold-Calling Dashboard";
 // Newest first. Bump the decimal for routine releases; reserve a major bump (2.0)
 // for a genuinely big release. Each entry: {v, date, title, changes:[...]}.
 const CHANGELOG = [
+  {v:"2.98",date:"2026-12-14",title:"Meeting-secured email in the team layout",changes:[
+      "The automatic \u201CMeeting Secured\u201D email now follows the usual layout: subject \u201CMeeting Secured - Charity \u00B7 Reg number\u201D, then Organisation Details, What the Organisation Does, Meeting Details and Meeting Brief, filled in from the charity record and the call notes.",
+      "The Notifications \u201CSend test email\u201D button now sends a clearly marked sample in this layout."
+    ]},
   {v:"2.97",date:"2026-12-10",title:"Meeting-booked emails: settings inside the app",changes:[
       "New \u201C\uD83D\uDD14 Notifications\u201D tab in Settings (administrators only): switch the meeting-booked email on or off, choose who receives it, and enter the email server details. No server access needed to change them.",
       "The email key is stored encrypted and never shown again. A \u201CSend test email\u201D button checks the saved settings. The Settings tabs now wrap onto a second line instead of being cut off."

@@ -8734,11 +8734,14 @@ def api_notify_test():
     if not _notify_ready(c):
         return jsonify({"ok": False, "error": "Fill in the server, login, key and sender address, then Save first."}), 400
     try:
-        _notify_send(c, to, "TEST - 9 Mountains meeting notification",
-                     "This is a test of the meeting-booked notification.\n\n"
-                     "If you can read this, the email settings in the Prospect Generator work. "
-                     "Nothing was booked and no data was changed.\n\n"
-                     f"Sent by: {current_user()}\n- 9 Mountains Prospect Generator")
+        _sub, _body = _meeting_email_text(
+            "1234567", "EXAMPLE CHARITY (sample)", current_user(), "07000 000000",
+            "This is a sample call note. Nothing was booked and no data was changed.",
+            datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"), "",
+            {"website": "www.example.org", "email": "contact@example.org", "latest_income": 1700000,
+             "what": "Education/training", "who": "Children/young people"})
+        _notify_send(c, to, "TEST - " + _sub,
+                     "*** TEST EMAIL - sample data, nothing was booked ***\n\n" + _body)
     except Exception as e:
         m = str(e)[:300]
         hint = ""
