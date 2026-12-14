@@ -8519,10 +8519,8 @@ def save_call():
         threading.Thread(target=_bg_duration, args=(phone, reg, page, ts), daemon=True).start()
 
     # 7) Meeting booked -> email the team (background; never blocks or breaks saving the call)
-    if outcome == "Meeting secured":
-        threading.Thread(target=_send_meeting_notification,
-                         args=(reg, name or str((data.get("charity") or {}).get("name", "")), caller,
-                               phone, notes, ts, fu_at, dict(data.get("charity") or {})), daemon=True).start()
+    if outcome == "Meeting secured" or status.strip().lower() == MEETING_STAGE:
+        _start_meeting_notify(reg, caller)
 
     return jsonify({"ok": True, "synced_to_maximizer": synced, "sync_error": sync_error,
                     "rc_duration_pending": fetch_rc_duration})
@@ -8652,10 +8650,71 @@ def _meeting_email_text(reg, name, caller, phone, notes, ts_utc, follow_up_at, c
           "Best,", caller, "", "- Sent automatically by the 9 Mountains Prospect Generator"]
     return f"Meeting Secured - {who} · Reg {reg}", "\n".join(L)
 
+MEETING_STAGE = "meeting secured"
+MEETING_NOTIFY_DELAY = 45          # seconds to wait so call notes saved just after the stage change are included
+MEETING_NOTIFY_WINDOW_DAYS = 14    # at most one email per charity in this period
+
+def _meeting_email_for_reg(reg, ts=None, caller_hint=""):
+    """Build (subject, body) from the stored call: the exact call (ts) if given, else the latest
+    'Meeting secured' call, else the latest call of any kind, else just the charity details."""
+    reg = str(reg)
+    base = "SELECT phone_used, notes, caller, timestamp FROM call_log WHERE reg_number=?"
+    row = None
+    if ts:
+        r = db_query(base + " AND timestamp=? LIMIT 1", (reg, ts)); row = r[0] if r else None
+    if not row:
+        r = db_query(base + " AND outcome='Meeting secured' ORDER BY timestamp DESC LIMIT 1", (reg,)); row = r[0] if r else None
+    if not row:
+        r = db_query(base + " ORDER BY timestamp DESC LIMIT 1", (reg,)); row = r[0] if r else None
+    if row:
+        phone, notes, caller, call_ts = row
+    else:
+        phone, notes, caller, call_ts = "", "", "", datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    nm = db_query("SELECT name FROM called_log WHERE reg_number=? AND name<>'' LIMIT 1", (reg,))
+    fu = db_query("SELECT follow_up_at FROM follow_ups WHERE reg_number=? AND created_at=? LIMIT 1", (reg, call_ts)) if row else []
+    return _meeting_email_text(reg, (nm[0][0] if nm else "") or "", caller or caller_hint or "Unknown", phone or "",
+                               notes or "", call_ts, (fu[0][0] if fu else "") or "", None)
+
+def _notify_meeting_once(reg, caller_hint=""):
+    """Background: wait a little, then email the team once per charity per MEETING_NOTIFY_WINDOW_DAYS."""
+    reg = str(reg)
+    try:
+        time.sleep(MEETING_NOTIFY_DELAY)
+        cfg = _notify_cfg()
+        if not cfg["enabled"]:
+            print("[meeting-notify] switched off in Settings - no email sent"); return
+        if not cfg["to"]:
+            print("[meeting-notify] no recipients set - no email sent"); return
+        if not _notify_ready(cfg):
+            print("[meeting-notify] email server not fully set up - no email sent"); return
+        db_exec("CREATE TABLE IF NOT EXISTS meeting_notified (reg_number TEXT PRIMARY KEY, sent_at TEXT)")
+        r = db_query("SELECT sent_at FROM meeting_notified WHERE reg_number=?", (reg,))
+        if r and r[0][0]:
+            try:
+                age = datetime.utcnow() - datetime.strptime(str(r[0][0])[:19], "%Y-%m-%d %H:%M:%S")
+            except Exception:
+                age = None
+            if age is not None and age < timedelta(days=MEETING_NOTIFY_WINDOW_DAYS):
+                print(f"[meeting-notify] {reg}: already emailed {age.days}d ago - skipped"); return
+        db_exec("INSERT OR REPLACE INTO meeting_notified(reg_number, sent_at) VALUES(?,?)",
+                (reg, datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")))
+        try:
+            subject, body = _meeting_email_for_reg(reg, None, caller_hint)
+            _notify_send(cfg, cfg["to"], subject, body)
+        except Exception:
+            db_exec("DELETE FROM meeting_notified WHERE reg_number=?", (reg,))   # allow a retry
+            raise
+        print(f"[meeting-notify] sent for {reg} to {len(cfg['to'])} recipient(s)")
+    except Exception as e:
+        print(f"[meeting-notify] FAILED for {reg}: {str(e)[:200]}")
+
+def _start_meeting_notify(reg, caller_hint=""):
+    threading.Thread(target=_notify_meeting_once, args=(reg, caller_hint), daemon=True).start()
+
 @app.route("/api/admin/notify_preview", methods=["POST"])
 def api_notify_preview():
-    """Admin test: build the meeting email from a REAL 'Meeting secured' call and send it ONLY to the
-    address(es) typed in. The team's recipient list is never used here."""
+    """Admin test: build the meeting email from a REAL stored call and send it ONLY to the address(es)
+    typed in. The team's recipient list is never used here and the once-per-charity record is not touched."""
     if not current_user():
         return jsonify({"ok": False, "error": "Not signed in"}), 401
     if not current_user_is_admin():
@@ -8669,42 +8728,18 @@ def api_notify_preview():
         return jsonify({"ok": False, "error": "Type the address to send the test to."}), 400
     if not reg:
         return jsonify({"ok": False, "error": "Missing charity."}), 400
-    sql = "SELECT phone_used, notes, caller, timestamp FROM call_log WHERE reg_number=? AND outcome='Meeting secured'"
-    params = [reg]
-    if ts:
-        sql += " AND timestamp=?"; params.append(ts)
-    rows = db_query(sql + " ORDER BY timestamp DESC LIMIT 1", tuple(params))
-    if not rows:
-        return jsonify({"ok": False, "error": "No 'Meeting secured' call found for that charity."}), 404
-    phone, notes, caller, call_ts = rows[0]
-    nm = db_query("SELECT name FROM called_log WHERE reg_number=? LIMIT 1", (reg,))
-    fu = db_query("SELECT follow_up_at FROM follow_ups WHERE reg_number=? AND created_at=? LIMIT 1", (reg, call_ts))
+    if not db_query("SELECT 1 FROM call_log WHERE reg_number=? LIMIT 1", (reg,)):
+        return jsonify({"ok": False, "error": "No calls found for that charity."}), 404
     cfg = _notify_cfg()
     if not _notify_ready(cfg):
         return jsonify({"ok": False, "error": "The email server isn't fully set up (Settings → Notifications)."}), 400
-    subject, body = _meeting_email_text(reg, (nm[0][0] if nm else "") or "", caller or "Unknown", phone or "",
-                                        notes or "", call_ts, (fu[0][0] if fu else "") or "")
+    subject, body = _meeting_email_for_reg(reg, ts or None)
     try:
         _notify_send(cfg, to, "TEST - " + subject,
                      "*** TEST - built from a real call logged earlier. Sent only to you; the team was NOT emailed. ***\n\n" + body)
     except Exception as e:
         return jsonify({"ok": False, "error": f"Send failed: {str(e)[:300]}"}), 400
     return jsonify({"ok": True, "message": f"Test email sent to {', '.join(to)}."})
-
-def _send_meeting_notification(reg, name, caller, phone, notes, ts_utc, follow_up_at, charity=None):
-    try:
-        cfg = _notify_cfg()
-        if not cfg["enabled"]:
-            print("[meeting-notify] switched off in Settings - no email sent"); return
-        if not cfg["to"]:
-            print("[meeting-notify] no recipients set - no email sent"); return
-        if not _notify_ready(cfg):
-            print("[meeting-notify] email server not fully set up - no email sent"); return
-        subject, body = _meeting_email_text(reg, name, caller, phone, notes, ts_utc, follow_up_at, charity)
-        _notify_send(cfg, cfg["to"], subject, body)
-        print(f"[meeting-notify] sent for {reg} to {len(cfg['to'])} recipient(s)")
-    except Exception as e:
-        print(f"[meeting-notify] FAILED for {reg}: {str(e)[:200]}")
 
 def _notify_clean_recipients(raw):
     """Split on commas / semicolons / new lines; returns (clean list, first bad entry or '')."""
@@ -9275,6 +9310,16 @@ def call_history_all():
     calls=[{"reg_number":r[0],"page":r[1],"phone":r[2],"outcome":r[3],"notes":r[4],
             "duration_sec":r[5] or 0,"caller":r[6],"timestamp":r[7],
             "name":names.get(r[0],"")} for r in rows]
+    try:
+        _ms = {k.split("|", 1)[1] for k, v in (db_query("SELECT key, status FROM statuses") or [])
+               if v and "|" in k and str(v).strip().lower() == MEETING_STAGE}
+    except Exception:
+        _ms = set()
+    _seen = set()
+    for _c in calls:
+        _first = _c["reg_number"] not in _seen
+        _seen.add(_c["reg_number"])
+        _c["meeting"] = (_c["outcome"] == "Meeting secured") or (_first and _c["reg_number"] in _ms)
     callers=[r[0] for r in db_query("SELECT DISTINCT caller FROM call_log WHERE caller IS NOT NULL AND caller<>'' ORDER BY caller")]
     outcomes=[r[0] for r in db_query("SELECT DISTINCT outcome FROM call_log WHERE outcome IS NOT NULL AND outcome<>'' ORDER BY outcome")]
     return jsonify({"calls":calls,"count":len(calls),"callers":callers,"outcomes":outcomes,"is_admin":bool(current_user_is_admin())})
@@ -9469,8 +9514,11 @@ def save_status():
     if not reg or not page: return jsonify({"ok":False}),400
     key=f"{page}|{reg}"
     if status:
+        _prev_status = _statuses.get(key, "")
         _statuses[key]=status
         db_exec("INSERT OR REPLACE INTO statuses(key,status) VALUES(?,?)", (key, status))
+        if status.strip().lower() == MEETING_STAGE and str(_prev_status).strip().lower() != MEETING_STAGE:
+            _start_meeting_notify(reg, caller)
         if key not in _called_log:
             ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
             _called_log[key]={"reg_number":reg,"page":page,"called_by":caller,"timestamp":ts}
