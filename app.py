@@ -8522,7 +8522,7 @@ def save_call():
     if outcome == "Meeting secured":
         threading.Thread(target=_send_meeting_notification,
                          args=(reg, name or str((data.get("charity") or {}).get("name", "")), caller,
-                               phone, notes, ts, fu_at), daemon=True).start()
+                               phone, notes, ts, fu_at, dict(data.get("charity") or {})), daemon=True).start()
 
     return jsonify({"ok": True, "synced_to_maximizer": synced, "sync_error": sync_error,
                     "rc_duration_pending": fetch_rc_duration})
@@ -8595,7 +8595,42 @@ def _notify_send(cfg, to, subject, body):
         try: srv.quit()
         except Exception: pass
 
-def _send_meeting_notification(reg, name, caller, phone, notes, ts_utc, follow_up_at):
+def _meeting_email_text(reg, name, caller, phone, notes, ts_utc, follow_up_at, charity=None):
+    """Plain-text 'meeting secured' email in the team's usual layout. Returns (subject, body)."""
+    c = dict(charity or {})
+    ov = _contact_overrides.get(str(reg), {}) or {}
+    who = name or c.get("name") or f"Charity {reg}"
+    website = ov.get("website") or c.get("website") or ""
+    email = ov.get("email") or c.get("email") or ""
+    tel = phone or ov.get("phone") or c.get("phone") or ""
+    inc = c.get("latest_income") or c.get("income") or (c.get("financials") or {}).get("income") or ""
+    income = _fmt_money(inc) if inc not in ("", None, 0, "0") else ""
+    fin = c.get("financials") or {}
+    what = [("What they do", c.get("what") or fin.get("what") or ""),
+            ("Who they help", c.get("who") or fin.get("who") or ""),
+            ("How they work", c.get("how") or fin.get("how") or "")]
+    when = utc_to_display_str(ts_utc) if ts_utc else ""
+    fu = utc_to_display_str(follow_up_at) if follow_up_at else ""
+    L = ["Hi all,", "", "Meeting secured.", "", "Please see the details below ahead of the meeting.", "",
+         "Organisation Details:",
+         f"* Organisation: {who}",
+         f"* Charity Registration Number: {reg}"]
+    if website: L.append(f"* Website: {website}")
+    if email:   L.append(f"* Contact Email: {email}")
+    if tel:     L.append(f"* Contact Number: {tel}")
+    if income:  L.append(f"* Annual Income: {income}")
+    wl = [f"* {k}: {v}" for k, v in what if v]
+    if wl:
+        L += ["", "What the Organisation Does"] + wl
+    L += ["", "Meeting Details",
+          f"* Booked by: {caller}",
+          f"* Call logged at: {when} ({get_display_tz_name()})"]
+    if fu: L.append(f"* Follow-up / meeting due: {fu}")
+    L += ["", "Meeting Brief:", notes or "(no call notes were entered)", "",
+          "Best,", caller, "", "- Sent automatically by the 9 Mountains Prospect Generator"]
+    return f"Meeting Secured - {who} · Reg {reg}", "\n".join(L)
+
+def _send_meeting_notification(reg, name, caller, phone, notes, ts_utc, follow_up_at, charity=None):
     try:
         cfg = _notify_cfg()
         if not cfg["enabled"]:
@@ -8604,18 +8639,8 @@ def _send_meeting_notification(reg, name, caller, phone, notes, ts_utc, follow_u
             print("[meeting-notify] no recipients set - no email sent"); return
         if not _notify_ready(cfg):
             print("[meeting-notify] email server not fully set up - no email sent"); return
-        when = utc_to_display_str(ts_utc) if ts_utc else ""
-        fu = utc_to_display_str(follow_up_at) if follow_up_at else ""
-        who = name or f"Charity {reg}"
-        lines = ["A meeting has been booked.", "",
-                 f"Charity:        {who}",
-                 f"Reg number:     {reg}",
-                 f"Booked by:      {caller}",
-                 f"Call logged at: {when} ({get_display_tz_name()})"]
-        if phone: lines.append(f"Phone used:     {phone}")
-        if fu:    lines.append(f"Follow-up due:  {fu}")
-        lines += ["", "Call notes:", notes or "(none)", "", "- Sent automatically by the 9 Mountains Prospect Generator"]
-        _notify_send(cfg, cfg["to"], f"Meeting booked: {who} ({reg}) - {caller}", "\n".join(lines))
+        subject, body = _meeting_email_text(reg, name, caller, phone, notes, ts_utc, follow_up_at, charity)
+        _notify_send(cfg, cfg["to"], subject, body)
         print(f"[meeting-notify] sent for {reg} to {len(cfg['to'])} recipient(s)")
     except Exception as e:
         print(f"[meeting-notify] FAILED for {reg}: {str(e)[:200]}")
