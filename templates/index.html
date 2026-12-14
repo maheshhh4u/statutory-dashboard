@@ -7903,6 +7903,10 @@ const APP_NAME = "9 Mountains Prospecting & Cold-Calling Dashboard";
 // Newest first. Bump the decimal for routine releases; reserve a major bump (2.0)
 // for a genuinely big release. Each entry: {v, date, title, changes:[...]}.
 const CHANGELOG = [
+  {v:"2.99",date:"2026-12-14",title:"Meeting email: contact details and admin test button",changes:[
+      "The Meeting Secured email now includes the contact name, job title, contact email and number (from the contact details stored for the charity), and fills the website, income and what-they-do from the calling-list record.",
+      "Administrators get a \u201C\u2709 Test email\u201D button on each Meeting Secured row in Call History. It sends a TEST copy built from that real call to an address you type; the team is not emailed."
+    ]},
   {v:"2.98",date:"2026-12-14",title:"Meeting-secured email in the team layout",changes:[
       "The automatic \u201CMeeting Secured\u201D email now follows the usual layout: subject \u201CMeeting Secured - Charity \u00B7 Reg number\u201D, then Organisation Details, What the Organisation Does, Meeting Details and Meeting Brief, filled in from the charity record and the call notes.",
       "The Notifications \u201CSend test email\u201D button now sends a clearly marked sample in this layout."
@@ -13243,6 +13247,19 @@ function applyEmailPreset(key){
   set('em-smtp-host',p.host); set('em-smtp-port',p.port); set('em-smtp-sec',p.sec);
   emailStatus(esc(p.note), key==='outlook' ? 'warn' : 'ok');
 }
+function sendMeetingPreview(btn){
+  const reg=btn.getAttribute('data-reg'), ts=btn.getAttribute('data-ts');
+  let last=''; try{ last=localStorage.getItem('mtgPreviewTo')||''; }catch(e){}
+  const to=prompt('Send a TEST copy of the meeting email for this call to which address?\n(Only this address gets it \u2013 the team is NOT emailed.)', last);
+  if(!to || !to.trim()) return;
+  try{ localStorage.setItem('mtgPreviewTo', to.trim()); }catch(e){}
+  const old=btn.innerHTML; btn.disabled=true; btn.textContent='Sending\u2026';
+  fetch('/api/admin/notify_preview',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({reg:reg,timestamp:ts,to:to.trim()})}).then(r=>r.json()).then(d=>{
+      btn.disabled=false; btn.innerHTML=old;
+      alert(d.ok ? '\u2713 '+d.message : '\u26a0 '+(d.error||'Failed'));
+    }).catch(e=>{ btn.disabled=false; btn.innerHTML=old; alert('\u26a0 '+e.message); });
+}
 function loadEmailSettings(){
   const warn=document.getElementById('email-warn');
   fetch('/api/email/settings').then(r=>r.json()).then(d=>{
@@ -14361,12 +14378,13 @@ function loadCallHistory(initFilters){
         <td style="padding:5px 8px">${dur}</td>
         <td style="padding:5px 8px">${esc(c.caller||'')}</td>
         <td style="padding:5px 8px;color:var(--t3)">${esc((c.notes||'').slice(0,80))}</td>
+        ${d.is_admin?`<td style="padding:5px 8px;white-space:nowrap">${c.outcome==='Meeting secured'?`<button class="btn btn-outline btn-sm" title="Admin: send a TEST copy of the meeting email for this call to an address you choose (the team is not emailed)" data-reg="${esc(c.reg_number)}" data-ts="${esc(c.timestamp)}" onclick="sendMeetingPreview(this)">&#9993; Test email</button>`:''}</td>`:''}
       </tr>`;}).join('');
     box.innerHTML=`<div style="color:var(--t2);margin-bottom:6px">${calls.length} call${calls.length===1?'':'s'}</div>
       <div style="max-height:50vh;overflow-y:auto"><table style="width:100%;border-collapse:collapse;font-size:12px">
       <thead><tr style="text-align:left;border-bottom:2px solid var(--bd);position:sticky;top:0;background:var(--surface,#fff)">
         <th style="padding:5px 8px">When</th><th style="padding:5px 8px">Charity</th><th style="padding:5px 8px">Outcome</th>
-        <th style="padding:5px 8px">Duration</th><th style="padding:5px 8px">Caller</th><th style="padding:5px 8px">Notes</th></tr></thead>
+        <th style="padding:5px 8px">Duration</th><th style="padding:5px 8px">Caller</th><th style="padding:5px 8px">Notes</th>${d.is_admin?'<th style="padding:5px 8px"></th>':''}</tr></thead>
       <tbody>${rows}</tbody></table></div>`;
   }).catch(e=>{ box.innerHTML='<div class="err-box">⚠ '+esc(e.message)+'</div>'; });
 }

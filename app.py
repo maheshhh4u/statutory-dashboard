@@ -8595,17 +8595,37 @@ def _notify_send(cfg, to, subject, body):
         try: srv.quit()
         except Exception: pass
 
+def _meeting_charity_data(reg):
+    """The charity's record from the active calling list (website, income, contacts, what/who/how)."""
+    try:
+        r = db_query("SELECT data FROM calling_batch WHERE reg_number=? AND active=1 LIMIT 1", (str(reg),))
+        if r and r[0][0]:
+            d = json.loads(r[0][0])
+            return d if isinstance(d, dict) else {}
+    except Exception as e:
+        print(f"[meeting-notify] could not read calling-list record: {str(e)[:100]}")
+    return {}
+
 def _meeting_email_text(reg, name, caller, phone, notes, ts_utc, follow_up_at, charity=None):
     """Plain-text 'meeting secured' email in the team's usual layout. Returns (subject, body)."""
-    c = dict(charity or {})
+    c = _meeting_charity_data(reg)
+    c.update({k: v for k, v in dict(charity or {}).items() if v not in ("", None, [], {})})
     ov = _contact_overrides.get(str(reg), {}) or {}
-    who = name or c.get("name") or f"Charity {reg}"
+    who = name or c.get("name") or c.get("charity_name") or f"Charity {reg}"
     website = ov.get("website") or c.get("website") or ""
-    email = ov.get("email") or c.get("email") or ""
-    tel = phone or ov.get("phone") or c.get("phone") or ""
-    inc = c.get("latest_income") or c.get("income") or (c.get("financials") or {}).get("income") or ""
-    income = _fmt_money(inc) if inc not in ("", None, 0, "0") else ""
+    main_email = ov.get("email") or c.get("email") or ""
+    contacts = ov.get("contacts") or []
+    if contacts:
+        p = contacts[0]
+        con_name, con_role, con_phone, con_email = p.get("name", ""), p.get("role", ""), p.get("phone", ""), p.get("email", "")
+    else:
+        con_name, con_role = ov.get("name", ""), ov.get("role", "")
+        con_phone, con_email = ov.get("cphone", ""), ov.get("cemail", "")
+    email = con_email or main_email
+    tel = con_phone or phone or ov.get("phone") or c.get("phone") or ""
     fin = c.get("financials") or {}
+    inc = c.get("total_income") or c.get("latest_income") or c.get("income") or fin.get("income") or ""
+    income = _fmt_money(inc) if inc not in ("", None, 0, "0") else ""
     what = [("What they do", c.get("what") or fin.get("what") or ""),
             ("Who they help", c.get("who") or fin.get("who") or ""),
             ("How they work", c.get("how") or fin.get("how") or "")]
@@ -8615,10 +8635,12 @@ def _meeting_email_text(reg, name, caller, phone, notes, ts_utc, follow_up_at, c
          "Organisation Details:",
          f"* Organisation: {who}",
          f"* Charity Registration Number: {reg}"]
-    if website: L.append(f"* Website: {website}")
-    if email:   L.append(f"* Contact Email: {email}")
-    if tel:     L.append(f"* Contact Number: {tel}")
-    if income:  L.append(f"* Annual Income: {income}")
+    if website:  L.append(f"* Website: {website}")
+    if con_name: L.append(f"* Contact Name: {con_name}")
+    if con_role: L.append(f"* Job Title / Role: {con_role}")
+    if email:    L.append(f"* Contact Email: {email}")
+    if tel:      L.append(f"* Contact Number: {tel}")
+    if income:   L.append(f"* Annual Income: {income}")
     wl = [f"* {k}: {v}" for k, v in what if v]
     if wl:
         L += ["", "What the Organisation Does"] + wl
@@ -8629,6 +8651,45 @@ def _meeting_email_text(reg, name, caller, phone, notes, ts_utc, follow_up_at, c
     L += ["", "Meeting Brief:", notes or "(no call notes were entered)", "",
           "Best,", caller, "", "- Sent automatically by the 9 Mountains Prospect Generator"]
     return f"Meeting Secured - {who} · Reg {reg}", "\n".join(L)
+
+@app.route("/api/admin/notify_preview", methods=["POST"])
+def api_notify_preview():
+    """Admin test: build the meeting email from a REAL 'Meeting secured' call and send it ONLY to the
+    address(es) typed in. The team's recipient list is never used here."""
+    if not current_user():
+        return jsonify({"ok": False, "error": "Not signed in"}), 401
+    if not current_user_is_admin():
+        return jsonify({"ok": False, "error": "Administrators only."}), 403
+    d = request.json or {}
+    reg = str(d.get("reg", "")).strip(); ts = str(d.get("timestamp", "")).strip()
+    to, bad = _notify_clean_recipients(d.get("to", ""))
+    if bad:
+        return jsonify({"ok": False, "error": f"'{bad[:80]}' doesn't look like an email address."}), 400
+    if not to:
+        return jsonify({"ok": False, "error": "Type the address to send the test to."}), 400
+    if not reg:
+        return jsonify({"ok": False, "error": "Missing charity."}), 400
+    sql = "SELECT phone_used, notes, caller, timestamp FROM call_log WHERE reg_number=? AND outcome='Meeting secured'"
+    params = [reg]
+    if ts:
+        sql += " AND timestamp=?"; params.append(ts)
+    rows = db_query(sql + " ORDER BY timestamp DESC LIMIT 1", tuple(params))
+    if not rows:
+        return jsonify({"ok": False, "error": "No 'Meeting secured' call found for that charity."}), 404
+    phone, notes, caller, call_ts = rows[0]
+    nm = db_query("SELECT name FROM called_log WHERE reg_number=? LIMIT 1", (reg,))
+    fu = db_query("SELECT follow_up_at FROM follow_ups WHERE reg_number=? AND created_at=? LIMIT 1", (reg, call_ts))
+    cfg = _notify_cfg()
+    if not _notify_ready(cfg):
+        return jsonify({"ok": False, "error": "The email server isn't fully set up (Settings → Notifications)."}), 400
+    subject, body = _meeting_email_text(reg, (nm[0][0] if nm else "") or "", caller or "Unknown", phone or "",
+                                        notes or "", call_ts, (fu[0][0] if fu else "") or "")
+    try:
+        _notify_send(cfg, to, "TEST - " + subject,
+                     "*** TEST - built from a real call logged earlier. Sent only to you; the team was NOT emailed. ***\n\n" + body)
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"Send failed: {str(e)[:300]}"}), 400
+    return jsonify({"ok": True, "message": f"Test email sent to {', '.join(to)}."})
 
 def _send_meeting_notification(reg, name, caller, phone, notes, ts_utc, follow_up_at, charity=None):
     try:
@@ -9216,7 +9277,7 @@ def call_history_all():
             "name":names.get(r[0],"")} for r in rows]
     callers=[r[0] for r in db_query("SELECT DISTINCT caller FROM call_log WHERE caller IS NOT NULL AND caller<>'' ORDER BY caller")]
     outcomes=[r[0] for r in db_query("SELECT DISTINCT outcome FROM call_log WHERE outcome IS NOT NULL AND outcome<>'' ORDER BY outcome")]
-    return jsonify({"calls":calls,"count":len(calls),"callers":callers,"outcomes":outcomes})
+    return jsonify({"calls":calls,"count":len(calls),"callers":callers,"outcomes":outcomes,"is_admin":bool(current_user_is_admin())})
 
 @app.route("/api/call_history_all/export")
 def call_history_export():
