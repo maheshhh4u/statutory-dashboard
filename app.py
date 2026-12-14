@@ -8519,8 +8519,7 @@ def save_call():
         threading.Thread(target=_bg_duration, args=(phone, reg, page, ts), daemon=True).start()
 
     # 7) Meeting booked -> email the team (background; never blocks or breaks saving the call)
-    if outcome == "Meeting secured" or status.strip().lower() == MEETING_STAGE:
-        _start_meeting_notify(reg, caller)
+    _start_notify_rules(reg, caller, stage=status, outcome=outcome)
 
     return jsonify({"ok": True, "synced_to_maximizer": synced, "sync_error": sync_error,
                     "rc_duration_pending": fetch_rc_duration})
@@ -8573,12 +8572,19 @@ def _notify_cfg():
 def _notify_ready(cfg):
     return bool(cfg["host"] and cfg["user"] and cfg["password"] and cfg["from"])
 
-def _notify_send(cfg, to, subject, body):
-    msg = MIMEMultipart()
+def _notify_send(cfg, to, subject, body, cc=None, html=None):
+    """Send one email through the configured SMTP server. 'body' is the plain-text version; 'html' (optional)
+    is the rich version. Cc addresses are added to the headers and the envelope."""
+    to = [a for a in (to or []) if a]
+    seen = {a.lower() for a in to}
+    cc = [a for a in (cc or []) if a and a.lower() not in seen]
+    msg = MIMEMultipart("alternative") if html else MIMEMultipart()
     msg["From"] = formataddr((cfg["from_name"], cfg["from"]))
     msg["To"] = ", ".join(to)
+    if cc: msg["Cc"] = ", ".join(cc)
     msg["Subject"] = subject
     msg.attach(MIMEText(body, "plain", "utf-8"))
+    if html: msg.attach(MIMEText(html, "html", "utf-8"))
     if cfg["security"] == "ssl":
         srv = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=30)
     else:
@@ -8588,7 +8594,7 @@ def _notify_send(cfg, to, subject, body):
             srv.starttls(); srv.ehlo()
     try:
         srv.login(cfg["user"], cfg["password"])
-        srv.sendmail(cfg["from"], to, msg.as_string())
+        srv.sendmail(cfg["from"], to + cc, msg.as_string())
     finally:
         try: srv.quit()
         except Exception: pass
@@ -8652,91 +8658,358 @@ def _meeting_email_text(reg, name, caller, phone, notes, ts_utc, follow_up_at, c
 
 MEETING_STAGE = "meeting secured"
 MEETING_NOTIFY_DELAY = 45          # seconds to wait so call notes saved just after the stage change are included
-MEETING_NOTIFY_WINDOW_DAYS = 14    # at most one email per charity in this period
+MEETING_NOTIFY_WINDOW_DAYS = 14    # (kept for older code; each rule now has its own "don't repeat" days)
 
-def _meeting_email_for_reg(reg, ts=None, caller_hint=""):
-    """Build (subject, body) from the stored call: the exact call (ts) if given, else the latest
-    'Meeting secured' call, else the latest call of any kind, else just the charity details."""
+# ── Notification rules (v3.2): who gets which email, when, with what content ──
+# A rule says: WHEN (a charity's Stage is set to X, or a call is saved with outcome Y), WHO (To / Cc),
+# WHAT (subject + rich-text body with {{merge fields}}). Rules are edited in Settings -> Notifications
+# (administrators only) and stored as JSON in the notify_settings table.
+NOTIFY_MERGE_FIELDS = [
+    ("charity_name", "Charity name"), ("reg_number", "Charity registration number"), ("website", "Website"),
+    ("contact_name", "Contact name"), ("contact_role", "Contact job title / role"), ("contact_email", "Contact email"),
+    ("contact_number", "Contact number"), ("annual_income", "Annual income"), ("what_they_do", "What they do"),
+    ("who_they_help", "Who they help"), ("how_they_work", "How they work"), ("caller", "Caller / booked by"),
+    ("call_time", "Call logged at"), ("follow_up", "Follow-up / meeting due"), ("call_notes", "Call notes"),
+    ("stage", "Stage"), ("outcome", "Call outcome")]
+_NT_PH = re.compile(r"\{\{\s*([a-z_]+)\s*\}\}")
+
+NOTIFY_DEFAULT_SUBJECT = "Meeting Secured - {{charity_name}} · Reg {{reg_number}}"
+NOTIFY_DEFAULT_BODY = (
+    "<p>Hi all,</p><p>Meeting secured.</p><p>Please see the details below ahead of the meeting.</p>"
+    "<p><b>Organisation Details:</b></p><ul>"
+    "<li>Organisation: {{charity_name}}</li><li>Charity Registration Number: {{reg_number}}</li>"
+    "<li>Website: {{website}}</li><li>Contact Name: {{contact_name}}</li><li>Job Title / Role: {{contact_role}}</li>"
+    "<li>Contact Email: {{contact_email}}</li><li>Contact Number: {{contact_number}}</li>"
+    "<li>Annual Income: {{annual_income}}</li></ul>"
+    "<p><b>What the Organisation Does</b></p><ul>"
+    "<li>What they do: {{what_they_do}}</li><li>Who they help: {{who_they_help}}</li>"
+    "<li>How they work: {{how_they_work}}</li></ul>"
+    "<p><b>Meeting Details</b></p><ul>"
+    "<li>Booked by: {{caller}}</li><li>Call logged at: {{call_time}}</li>"
+    "<li>Follow-up / meeting due: {{follow_up}}</li></ul>"
+    "<p><b>Meeting Brief:</b></p><p>{{call_notes}}</p>"
+    "<p>Best,<br>{{caller}}</p>"
+    '<p><span style="color:#888888">- Sent automatically by the 9 Mountains Prospect Generator</span></p>')
+
+def _notify_default_rule(to=""):
+    return {"id": "meeting-secured", "name": "Meeting secured", "enabled": True,
+            "stage": "Meeting secured", "outcome": "Meeting secured", "to": to, "cc": "",
+            "subject": NOTIFY_DEFAULT_SUBJECT, "body": NOTIFY_DEFAULT_BODY, "once_days": 14}
+
+# -- tiny allow-list HTML sanitiser (the body is rich text typed by an admin and sent as email) --
+from html.parser import HTMLParser as _HTMLParser
+import html as _html_mod
+
+class _NtSanitizer(_HTMLParser):
+    ALLOWED = {"p", "div", "br", "b", "strong", "i", "em", "u", "s", "span", "ul", "ol", "li", "a", "h3", "font", "hr"}
+    VOID = {"br", "hr"}
+    _COLOR = re.compile(r"^(#[0-9a-fA-F]{3,8}|rgba?\([0-9 ,.%]+\)|[a-zA-Z]{3,20})$")
+    _STYLE_OK = {"color": _COLOR, "background-color": _COLOR,
+                 "font-weight": re.compile(r"^(bold|normal|[1-9]00)$"),
+                 "font-style": re.compile(r"^(italic|normal)$"),
+                 "text-decoration": re.compile(r"^(underline|line-through|none)( (underline|line-through))*$"),
+                 "text-align": re.compile(r"^(left|right|center)$")}
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out = []; self._skip = 0; self._open = []
+    def _style(self, v):
+        keep = []
+        for part in str(v or "").split(";"):
+            if ":" not in part: continue
+            k, val = part.split(":", 1)
+            k = k.strip().lower(); val = val.strip()
+            if k == "text-decoration-line": k = "text-decoration"      # what Chrome writes; email clients know the short form
+            rx = self._STYLE_OK.get(k)
+            if rx and rx.match(val): keep.append(f"{k}:{val}")
+        return "; ".join(keep)
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self._skip += 1; return
+        if self._skip or tag not in self.ALLOWED: return
+        a = dict(attrs); out = ""
+        if tag == "a":
+            href = str(a.get("href") or "").strip()
+            if re.match(r"^(https?://|mailto:)", href, re.I):
+                out += ' href="' + _html_mod.escape(href, quote=True) + '"'
+        if tag == "font":
+            col = str(a.get("color") or "").strip()
+            if self._COLOR.match(col): out += ' color="' + col + '"'
+        st = self._style(a.get("style")) if tag in ("p", "div", "span", "li", "ul", "ol", "a", "h3", "font", "b", "strong", "i", "em", "u") else ""
+        if st: out += ' style="' + _html_mod.escape(st, quote=True) + '"'
+        self.out.append(f"<{tag}{out}>")
+        if tag not in self.VOID: self._open.append(tag)
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in self.VOID and tag in self.ALLOWED and not self._skip:
+            self.handle_endtag(tag)
+    def handle_endtag(self, tag):
+        if tag in ("script", "style"):
+            self._skip = max(0, self._skip - 1); return
+        if self._skip or tag not in self.ALLOWED or tag in self.VOID: return
+        if tag in self._open:
+            while self._open:
+                t = self._open.pop(); self.out.append(f"</{t}>")
+                if t == tag: break
+    def handle_data(self, data):
+        if not self._skip: self.out.append(_html_mod.escape(data, quote=False))
+    def result(self):
+        while self._open: self.out.append(f"</{self._open.pop()}>")
+        return "".join(self.out)
+
+def _notify_sanitize_html(raw):
+    p = _NtSanitizer()
+    try:
+        p.feed(str(raw or "")); p.close()
+    except Exception:
+        return ""
+    return p.result()
+
+def _notify_html_to_text(html_s):
+    t = re.sub(r"(?i)<br\s*/?>", "\n", html_s)
+    t = re.sub(r"(?i)<li\b[^>]*>", "* ", t)
+    t = re.sub(r"(?i)</p>", "\n\n", t)
+    t = re.sub(r"(?i)</(div|li|ul|ol|h3)>", "\n", t)
+    t = re.sub(r"<[^>]+>", "", t)
+    t = _html_mod.unescape(t)
+    t = re.sub(r"\n{3,}", "\n\n", t)
+    return t.strip()
+
+def _notify_render_rule(rule, fields):
+    """(subject, html, text) for a rule and a dict of merge-field values. A line (paragraph or list item) whose
+    merge fields are ALL empty is left out, so a missing website/contact doesn't leave an empty 'Website:' line."""
+    body = _notify_sanitize_html(rule.get("body") or "")
+    def drop_empty(m):
+        phs = _NT_PH.findall(m.group(3))
+        if phs and all(not str(fields.get(p, "")).strip() for p in phs):
+            return ""
+        return m.group(0)
+    body = re.sub(r"<(li|p|div)(\b[^>]*)>(.*?)</\1>", drop_empty, body, flags=re.S)
+    def fill(m):
+        v = str(fields.get(m.group(1), ""))
+        return _html_mod.escape(v, quote=False).replace("\r\n", "\n").replace("\n", "<br>")
+    body = _NT_PH.sub(fill, body)
+    body = re.sub(r"(?is)<p\b[^>]*>\s*<(b|strong)\b[^>]*>[^<]*</\1>\s*</p>\s*(?=<(ul|ol)\b[^>]*>\s*</\2>)", "", body)
+    body = re.sub(r"(?is)<(ul|ol)\b[^>]*>\s*</\1>", "", body)
+    subject = _NT_PH.sub(lambda m: re.sub(r"\s+", " ", str(fields.get(m.group(1), ""))).strip(), str(rule.get("subject") or ""))
+    subject = (subject or "Notification").strip()[:250]
+    html_full = ('<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#222222;line-height:1.45">'
+                 + body + "</div>")
+    return subject, html_full, _notify_html_to_text(body)
+
+def _notify_sample_fields():
+    return {"charity_name": "EXAMPLE CHARITY (sample)", "reg_number": "1234567", "website": "www.example.org",
+            "contact_name": "Alex Example", "contact_role": "Fundraising Manager", "contact_email": "alex@example.org",
+            "contact_number": "07000 000000", "annual_income": "£1.7m",
+            "what_they_do": "Education/training", "who_they_help": "Children/young people", "how_they_work": "Provides services",
+            "caller": "Muhanna", "call_time": datetime.utcnow().strftime("%Y-%m-%d %H:%M") + f" ({get_display_tz_name()})",
+            "follow_up": "", "call_notes": "This is a sample call note. Nothing was booked and no data was changed.",
+            "stage": "Meeting secured", "outcome": "Connected"}
+
+def _notify_field_values(reg, ts=None, caller_hint="", prefer_outcome=""):
+    """Merge-field values for a charity, from its stored call and contact records."""
     reg = str(reg)
-    base = "SELECT phone_used, notes, caller, timestamp FROM call_log WHERE reg_number=?"
+    base = "SELECT phone_used, notes, caller, timestamp, outcome FROM call_log WHERE reg_number=?"
     row = None
     if ts:
         r = db_query(base + " AND timestamp=? LIMIT 1", (reg, ts)); row = r[0] if r else None
-    if not row:
-        r = db_query(base + " AND outcome='Meeting secured' ORDER BY timestamp DESC LIMIT 1", (reg,)); row = r[0] if r else None
+    if not row and prefer_outcome:
+        r = db_query(base + " AND outcome=? ORDER BY timestamp DESC LIMIT 1", (reg, prefer_outcome)); row = r[0] if r else None
     if not row:
         r = db_query(base + " ORDER BY timestamp DESC LIMIT 1", (reg,)); row = r[0] if r else None
     if row:
-        phone, notes, caller, call_ts = row
+        phone, notes, caller, call_ts, outcome = row
     else:
-        phone, notes, caller, call_ts = "", "", "", datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+        phone, notes, caller, call_ts, outcome = "", "", "", datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"), ""
     nm = db_query("SELECT name FROM called_log WHERE reg_number=? AND name<>'' LIMIT 1", (reg,))
     fu = db_query("SELECT follow_up_at FROM follow_ups WHERE reg_number=? AND created_at=? LIMIT 1", (reg, call_ts)) if row else []
-    return _meeting_email_text(reg, (nm[0][0] if nm else "") or "", caller or caller_hint or "Unknown", phone or "",
-                               notes or "", call_ts, (fu[0][0] if fu else "") or "", None)
+    stg = db_query("SELECT status FROM statuses WHERE key LIKE ? LIMIT 1", (f"%|{reg}",))
+    c = _meeting_charity_data(reg)
+    ov = _contact_overrides.get(reg, {}) or {}
+    contacts = ov.get("contacts") or []
+    if contacts:
+        p = contacts[0]
+        con_name, con_role, con_phone, con_email = p.get("name", ""), p.get("role", ""), p.get("phone", ""), p.get("email", "")
+    else:
+        con_name, con_role, con_phone, con_email = ov.get("name", ""), ov.get("role", ""), ov.get("cphone", ""), ov.get("cemail", "")
+    fin = c.get("financials") or {}
+    inc = c.get("total_income") or c.get("latest_income") or c.get("income") or fin.get("income") or ""
+    return {
+        "charity_name": (nm[0][0] if nm else "") or c.get("name") or c.get("charity_name") or f"Charity {reg}",
+        "reg_number": reg,
+        "website": ov.get("website") or c.get("website") or "",
+        "contact_name": con_name, "contact_role": con_role,
+        "contact_email": con_email or ov.get("email") or c.get("email") or "",
+        "contact_number": con_phone or phone or ov.get("phone") or c.get("phone") or "",
+        "annual_income": _fmt_money(inc) if inc not in ("", None, 0, "0") else "",
+        "what_they_do": c.get("what") or fin.get("what") or "",
+        "who_they_help": c.get("who") or fin.get("who") or "",
+        "how_they_work": c.get("how") or fin.get("how") or "",
+        "caller": caller or caller_hint or "Unknown",
+        "call_time": (utc_to_display_str(call_ts) + f" ({get_display_tz_name()})") if call_ts else "",
+        "follow_up": utc_to_display_str(fu[0][0]) if (fu and fu[0][0]) else "",
+        "call_notes": notes or "",
+        "stage": (stg[0][0] if stg else "") or "", "outcome": outcome or ""}
 
-def _notify_meeting_once(reg, caller_hint=""):
-    """Background: wait a little, then email the team once per charity per MEETING_NOTIFY_WINDOW_DAYS."""
+def _notify_clean_rule(r):
+    """Validate/normalise one rule from the settings page. Returns (rule, error)."""
+    if not isinstance(r, dict): return None, "Invalid rule."
+    name = str(r.get("name", "")).strip()[:80] or "Untitled rule"
+    to, bad = _notify_clean_recipients(r.get("to", ""))
+    if bad: return None, f"Rule “{name}”: '{bad[:80]}' in To doesn't look like an email address."
+    cc, bad = _notify_clean_recipients(r.get("cc", ""))
+    if bad: return None, f"Rule “{name}”: '{bad[:80]}' in Cc doesn't look like an email address."
+    stage = str(r.get("stage", "")).strip()[:60]; outcome = str(r.get("outcome", "")).strip()[:60]
+    enabled = bool(r.get("enabled", True))
+    if enabled and not (stage or outcome):
+        return None, f"Rule “{name}”: choose when it should be sent (a Stage and/or a call outcome)."
+    if enabled and not to:
+        return None, f"Rule “{name}”: add at least one address in To."
+    try: once = max(0, min(365, int(r.get("once_days", 14))))
+    except Exception: once = 14
+    body = _notify_sanitize_html(r.get("body", ""))[:30000]
+    if enabled and not _notify_html_to_text(body):
+        return None, f"Rule “{name}”: the email body is empty."
+    rid = re.sub(r"[^a-zA-Z0-9_-]", "", str(r.get("id", "")))[:40] or ("r" + _secrets.token_hex(4))
+    return {"id": rid, "name": name, "enabled": enabled, "stage": stage, "outcome": outcome,
+            "to": ", ".join(to), "cc": ", ".join(cc), "subject": str(r.get("subject", "")).strip()[:250] or NOTIFY_DEFAULT_SUBJECT,
+            "body": body, "once_days": once}, ""
+
+def _notify_rules():
+    raw = _notify_saved().get("rules", "")
+    if raw:
+        try:
+            rules = json.loads(raw)
+            if isinstance(rules, list): return [x for x in rules if isinstance(x, dict)]
+        except Exception:
+            pass
+    return [_notify_default_rule(", ".join(_notify_cfg()["to"]))]
+
+def _notify_rule_matches(rule, stage, outcome):
+    rs = str(rule.get("stage") or "").strip().lower(); ro = str(rule.get("outcome") or "").strip().lower()
+    return bool((rs and rs == str(stage or "").strip().lower()) or (ro and ro == str(outcome or "").strip().lower()))
+
+def _notify_rules_run(reg, caller_hint="", stage="", outcome=""):
+    """Background: find the rules this event matches, wait a little (so call notes saved straight after are
+    included), then send each rule's email - at most once per charity per the rule's 'don't repeat' period."""
     reg = str(reg)
     try:
-        time.sleep(MEETING_NOTIFY_DELAY)
         cfg = _notify_cfg()
-        if not cfg["enabled"]:
-            print("[meeting-notify] switched off in Settings - no email sent"); return
-        if not cfg["to"]:
-            print("[meeting-notify] no recipients set - no email sent"); return
+        if not cfg["enabled"]: return
+        matched = [r["id"] for r in _notify_rules() if r.get("enabled") and _notify_rule_matches(r, stage, outcome)]
+        if not matched: return
+        time.sleep(MEETING_NOTIFY_DELAY)
+        rules = {r.get("id"): r for r in _notify_rules()}
         if not _notify_ready(cfg):
-            print("[meeting-notify] email server not fully set up - no email sent"); return
+            print("[notify] email server not fully set up - no email sent"); return
+        db_exec("CREATE TABLE IF NOT EXISTS notify_sent (rule_id TEXT, reg_number TEXT, sent_at TEXT, PRIMARY KEY(rule_id, reg_number))")
         db_exec("CREATE TABLE IF NOT EXISTS meeting_notified (reg_number TEXT PRIMARY KEY, sent_at TEXT)")
-        r = db_query("SELECT sent_at FROM meeting_notified WHERE reg_number=?", (reg,))
-        if r and r[0][0]:
+        for rid in matched:
+            rule = rules.get(rid)
+            if not rule or not rule.get("enabled"): continue
+            to, _b = _notify_clean_recipients(rule.get("to", "")); cc, _b = _notify_clean_recipients(rule.get("cc", ""))
+            if not to:
+                print(f"[notify] rule '{rule.get('name')}': no recipients - skipped"); continue
+            days = int(rule.get("once_days", 14) or 0)
+            if days > 0:
+                last = db_query("SELECT sent_at FROM notify_sent WHERE rule_id=? AND reg_number=?", (rid, reg))
+                if not last and rid == "meeting-secured":
+                    last = db_query("SELECT sent_at FROM meeting_notified WHERE reg_number=?", (reg,))   # sent before rules existed
+                if last and last[0][0]:
+                    try: age = datetime.utcnow() - datetime.strptime(str(last[0][0])[:19], "%Y-%m-%d %H:%M:%S")
+                    except Exception: age = None
+                    if age is not None and age < timedelta(days=days):
+                        print(f"[notify] rule '{rule.get('name')}' {reg}: already sent {age.days}d ago - skipped"); continue
+            db_exec("INSERT OR REPLACE INTO notify_sent(rule_id, reg_number, sent_at) VALUES(?,?,?)",
+                    (rid, reg, datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")))
             try:
-                age = datetime.utcnow() - datetime.strptime(str(r[0][0])[:19], "%Y-%m-%d %H:%M:%S")
-            except Exception:
-                age = None
-            if age is not None and age < timedelta(days=MEETING_NOTIFY_WINDOW_DAYS):
-                print(f"[meeting-notify] {reg}: already emailed {age.days}d ago - skipped"); return
-        db_exec("INSERT OR REPLACE INTO meeting_notified(reg_number, sent_at) VALUES(?,?)",
-                (reg, datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")))
-        try:
-            subject, body = _meeting_email_for_reg(reg, None, caller_hint)
-            _notify_send(cfg, cfg["to"], subject, body)
-        except Exception:
-            db_exec("DELETE FROM meeting_notified WHERE reg_number=?", (reg,))   # allow a retry
-            raise
-        print(f"[meeting-notify] sent for {reg} to {len(cfg['to'])} recipient(s)")
+                fields = _notify_field_values(reg, None, caller_hint, str(rule.get("outcome") or ""))
+                subject, html_s, text_s = _notify_render_rule(rule, fields)
+                _notify_send(cfg, to, subject, text_s, cc=cc, html=html_s)
+            except Exception as e:
+                db_exec("DELETE FROM notify_sent WHERE rule_id=? AND reg_number=?", (rid, reg))   # allow a retry
+                print(f"[notify] FAILED rule '{rule.get('name')}' for {reg}: {str(e)[:200]}"); continue
+            print(f"[notify] rule '{rule.get('name')}' sent for {reg} to {len(to)} To + {len(cc)} Cc")
     except Exception as e:
-        print(f"[meeting-notify] FAILED for {reg}: {str(e)[:200]}")
+        print(f"[notify] FAILED for {reg}: {str(e)[:200]}")
 
-def _start_meeting_notify(reg, caller_hint=""):
-    threading.Thread(target=_notify_meeting_once, args=(reg, caller_hint), daemon=True).start()
+def _start_notify_rules(reg, caller_hint="", stage="", outcome=""):
+    threading.Thread(target=_notify_rules_run, args=(reg, caller_hint, stage, outcome), daemon=True).start()
+
+@app.route("/api/admin/notify_rules", methods=["GET"])
+def api_notify_rules_get():
+    if not current_user():
+        return jsonify({"ok": False, "error": "Not signed in"}), 401
+    if not current_user_is_admin():
+        return jsonify({"ok": False, "error": "Administrators only."}), 403
+    return jsonify({"ok": True, "rules": _notify_rules(), "saved": "rules" in _notify_saved(),
+                    "fields": [{"key": k, "label": l} for k, l in NOTIFY_MERGE_FIELDS],
+                    "stages": [o.get("value", "") for o in get_dropdown_options("stage") if o.get("value")],
+                    "outcomes": [o.get("value", "") for o in get_dropdown_options("outcome") if o.get("value")],
+                    "default_subject": NOTIFY_DEFAULT_SUBJECT, "default_body": NOTIFY_DEFAULT_BODY})
+
+@app.route("/api/admin/notify_rules", methods=["POST"])
+def api_notify_rules_save():
+    if not current_user():
+        return jsonify({"ok": False, "error": "Not signed in"}), 401
+    if not current_user_is_admin():
+        return jsonify({"ok": False, "error": "Administrators only."}), 403
+    raw = (request.json or {}).get("rules")
+    if not isinstance(raw, list) or len(raw) > 30:
+        return jsonify({"ok": False, "error": "Send between 0 and 30 rules."}), 400
+    clean, seen = [], set()
+    for r in raw:
+        rule, err = _notify_clean_rule(r)
+        if err: return jsonify({"ok": False, "error": err}), 400
+        while rule["id"] in seen: rule["id"] = "r" + _secrets.token_hex(4)
+        seen.add(rule["id"]); clean.append(rule)
+    _notify_saved()   # makes sure the table exists
+    db_exec("INSERT OR REPLACE INTO notify_settings(key,value) VALUES(?,?)", ("rules", json.dumps(clean)))
+    print(f"[notify] {len(clean)} rule(s) saved by {current_user()}")
+    return jsonify({"ok": True, "rules": clean})
 
 @app.route("/api/admin/notify_preview", methods=["POST"])
 def api_notify_preview():
-    """Admin test: build the meeting email from a REAL stored call and send it ONLY to the address(es)
-    typed in. The team's recipient list is never used here and the once-per-charity record is not touched."""
+    """Admin test of a rule's email. Sends ONLY to the address(es) typed in - never the rule's To/Cc, and the
+    once-per-charity record is not touched. With a charity (reg) it uses that charity's real call data, otherwise sample data.
+    A 'rule' in the request is used as-is (so unsaved edits can be tested); otherwise the saved rule is used."""
     if not current_user():
         return jsonify({"ok": False, "error": "Not signed in"}), 401
     if not current_user_is_admin():
         return jsonify({"ok": False, "error": "Administrators only."}), 403
     d = request.json or {}
-    reg = str(d.get("reg", "")).strip(); ts = str(d.get("timestamp", "")).strip()
     to, bad = _notify_clean_recipients(d.get("to", ""))
     if bad:
         return jsonify({"ok": False, "error": f"'{bad[:80]}' doesn't look like an email address."}), 400
     if not to:
         return jsonify({"ok": False, "error": "Type the address to send the test to."}), 400
-    if not reg:
-        return jsonify({"ok": False, "error": "Missing charity."}), 400
-    if not db_query("SELECT 1 FROM call_log WHERE reg_number=? LIMIT 1", (reg,)):
-        return jsonify({"ok": False, "error": "No calls found for that charity."}), 404
     cfg = _notify_cfg()
     if not _notify_ready(cfg):
-        return jsonify({"ok": False, "error": "The email server isn't fully set up (Settings → Notifications)."}), 400
-    subject, body = _meeting_email_for_reg(reg, ts or None)
+        return jsonify({"ok": False, "error": "The email server isn't fully set up (Settings → Notifications → Email server)."}), 400
+    rule = None
+    if isinstance(d.get("rule"), dict):
+        probe = dict(d["rule"]); probe["enabled"] = False
+        rule, err = _notify_clean_rule(probe)
+        if err: return jsonify({"ok": False, "error": err}), 400
+    if rule is None:
+        rules = _notify_rules(); rid = str(d.get("rule_id", "")).strip()
+        rule = next((r for r in rules if r.get("id") == rid), None) if rid else None
+        if rule is None:
+            rule = next((r for r in rules if r.get("enabled") and _notify_rule_matches(r, MEETING_STAGE, "Meeting secured")), None) \
+                   or (rules[0] if rules else _notify_default_rule())
+    reg = str(d.get("reg", "")).strip(); ts = str(d.get("timestamp", "")).strip()
+    if reg:
+        if not db_query("SELECT 1 FROM call_log WHERE reg_number=? LIMIT 1", (reg,)):
+            return jsonify({"ok": False, "error": "No calls found for that charity."}), 404
+        fields = _notify_field_values(reg, ts or None, "", str(rule.get("outcome") or ""))
+        note = "built from a real call logged earlier"
+    else:
+        fields = _notify_sample_fields(); note = "sample data"
+    subject, html_s, text_s = _notify_render_rule(rule, fields)
+    banner = f"*** TEST - {note}. Sent only to you; the team was NOT emailed. ***"
     try:
-        _notify_send(cfg, to, "TEST - " + subject,
-                     "*** TEST - built from a real call logged earlier. Sent only to you; the team was NOT emailed. ***\n\n" + body)
+        _notify_send(cfg, to, "TEST - " + subject, banner + "\n\n" + text_s,
+                     html='<p style="background:#fff3cd;border:1px solid #e0c36a;padding:6px 10px;font:12px Arial">'
+                          + _html_mod.escape(banner, quote=False) + "</p>" + html_s)
     except Exception as e:
         return jsonify({"ok": False, "error": f"Send failed: {str(e)[:300]}"}), 400
     return jsonify({"ok": True, "message": f"Test email sent to {', '.join(to)}."})
@@ -8802,6 +9075,8 @@ def api_notify_settings_save():
             "smtp_host": host, "smtp_port": str(port), "smtp_security": sec,
             "smtp_user": user, "smtp_from": frm,
             "smtp_from_name": str(d.get("smtp_from_name", "")).strip()[:80]}
+    if "to" not in d:
+        rows.pop("to", None)      # recipients now live in the rules; don't wipe them when only the server settings are saved
     if pw:
         rows["smtp_pass_enc"] = _email_encrypt(pw)
         if not rows["smtp_pass_enc"]:
@@ -9517,8 +9792,8 @@ def save_status():
         _prev_status = _statuses.get(key, "")
         _statuses[key]=status
         db_exec("INSERT OR REPLACE INTO statuses(key,status) VALUES(?,?)", (key, status))
-        if status.strip().lower() == MEETING_STAGE and str(_prev_status).strip().lower() != MEETING_STAGE:
-            _start_meeting_notify(reg, caller)
+        if str(_prev_status).strip().lower() != status.strip().lower():
+            _start_notify_rules(reg, caller, stage=status, outcome="")
         if key not in _called_log:
             ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
             _called_log[key]={"reg_number":reg,"page":page,"called_by":caller,"timestamp":ts}

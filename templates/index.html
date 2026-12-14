@@ -2578,40 +2578,46 @@ select:focus{outline:none;border-color:var(--green)}
     </div>
     <div id="admin-tab-panel-notify" style="display:none">
       <p style="font-size:13px;color:var(--t2);margin:0 0 8px">
-        When a caller saves a call as <strong>Meeting Secured</strong>, an email goes to the people below.
-        This is for the whole team, so only administrators can see or change it.
+        Choose <strong>when</strong> an email is sent, <strong>who</strong> gets it and <strong>what it says</strong>. Only administrators can see or change this.
       </p>
       <div id="nt-warn" style="display:none;font-size:12px;background:var(--goldl);border:1px solid var(--gold);border-radius:6px;padding:8px 10px;margin-bottom:10px"></div>
-      <div style="display:grid;grid-template-columns:150px 1fr;gap:8px 10px;align-items:center;max-width:560px;font-size:13px">
-        <label>Send emails</label>
-        <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="nt-enabled" checked> Switched on</label>
-        <label style="align-self:start;padding-top:6px">Send to</label>
-        <div><textarea id="nt-to" rows="3" placeholder="one or more addresses, separated by commas or new lines" style="width:100%"></textarea></div>
-        <div style="grid-column:1/-1;border-top:1px solid var(--border);margin:6px 0 2px;padding-top:8px;font-size:11px;font-weight:700;color:var(--t3);text-transform:uppercase">Email server (SMTP)</div>
-        <label>Quick setup</label>
-        <select id="nt-preset" onchange="applyNotifyPreset(this.value)">
-          <option value="">Choose a provider&hellip;</option>
-          <option value="brevo">Brevo (smtp-relay.brevo.com)</option>
-        </select>
-        <label>Server</label><input id="nt-host" placeholder="smtp-relay.brevo.com" autocomplete="off">
-        <label>Port &amp; security</label>
-        <div style="display:flex;gap:8px"><input id="nt-port" placeholder="587" style="width:90px" autocomplete="off">
-          <select id="nt-sec"><option value="starttls">STARTTLS</option><option value="ssl">SSL/TLS</option><option value="none">None</option></select></div>
-        <label>Login</label><input id="nt-user" placeholder="SMTP login from your provider" autocomplete="off">
-        <label>Key / password</label><input id="nt-pass" type="password" placeholder="leave blank to keep the saved one" autocomplete="new-password">
-        <label>Sender address</label><input id="nt-from" placeholder="info@9mountains.co.uk" autocomplete="off">
-        <label>Sender name</label><input id="nt-fromname" placeholder="9 Mountains" autocomplete="off">
+      <label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-bottom:10px"><input type="checkbox" id="nt-enabled" checked> <strong>All notification emails switched on</strong> <span style="color:var(--t3)">(master switch)</span></label>
+
+      <div style="font-size:11px;font-weight:700;color:var(--t3);text-transform:uppercase;margin:6px 0">Rules</div>
+      <div id="nt-rules" style="margin-bottom:8px">Loading&hellip;</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button class="btn btn-outline btn-sm" onclick="ntAddRule()">+ New rule</button>
+        <button class="btn btn-green btn-sm" onclick="ntSaveRules()">Save rules</button>
+        <span id="nt-rules-status" style="font-size:12.5px"></span>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
-        <button class="btn btn-green btn-sm" onclick="saveNotifySettings()">Save</button>
-        <button class="btn btn-outline btn-sm" onclick="testNotifyEmail()">&#9993; Send test email</button>
-        <button class="btn btn-outline btn-sm" style="color:var(--red)" onclick="clearNotifyKey()">Clear saved key</button>
-      </div>
-      <div id="nt-status" style="font-size:12.5px;margin-top:10px;min-height:18px"></div>
-      <p style="font-size:11.5px;color:var(--t3);margin:10px 0 0;line-height:1.5">
-        The key is stored encrypted and is never shown again once saved. &ldquo;Send test email&rdquo; uses what is
-        <em>saved</em>, so press Save first. The test goes to the &ldquo;Send to&rdquo; list.
-      </p>
+
+      <details id="nt-server" style="margin-top:16px;border-top:1px solid var(--border);padding-top:10px">
+        <summary style="cursor:pointer;font-size:11px;font-weight:700;color:var(--t3);text-transform:uppercase">Email server (SMTP)</summary>
+        <div style="display:grid;grid-template-columns:150px 1fr;gap:8px 10px;align-items:center;max-width:560px;font-size:13px;margin-top:10px">
+          <label>Quick setup</label>
+          <select id="nt-preset" onchange="applyNotifyPreset(this.value)">
+            <option value="">Choose a provider&hellip;</option>
+            <option value="brevo">Brevo (smtp-relay.brevo.com)</option>
+          </select>
+          <label>Server</label><input id="nt-host" placeholder="smtp-relay.brevo.com" autocomplete="off">
+          <label>Port &amp; security</label>
+          <div style="display:flex;gap:8px"><input id="nt-port" placeholder="587" style="width:90px" autocomplete="off">
+            <select id="nt-sec"><option value="starttls">STARTTLS</option><option value="ssl">SSL/TLS</option><option value="none">None</option></select></div>
+          <label>Login</label><input id="nt-user" placeholder="SMTP login from your provider" autocomplete="off">
+          <label>Key / password</label><input id="nt-pass" type="password" placeholder="leave blank to keep the saved one" autocomplete="new-password">
+          <label>Sender address</label><input id="nt-from" placeholder="info@9mountains.co.uk" autocomplete="off">
+          <label>Sender name</label><input id="nt-fromname" placeholder="9 Mountains" autocomplete="off">
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+          <button class="btn btn-green btn-sm" onclick="saveNotifySettings()">Save server settings</button>
+          <button class="btn btn-outline btn-sm" onclick="testNotifyEmail()">&#9993; Send test email</button>
+          <button class="btn btn-outline btn-sm" style="color:var(--red)" onclick="clearNotifyKey()">Clear saved key</button>
+        </div>
+        <div id="nt-status" style="font-size:12.5px;margin-top:10px;min-height:18px"></div>
+        <p style="font-size:11.5px;color:var(--t3);margin:8px 0 0;line-height:1.5">
+          The key is stored encrypted and is never shown again once saved. Leave it blank to keep the saved one.
+        </p>
+      </details>
     </div>
     <div id="admin-tab-panel-aidocs" style="display:none">
       <p style="font-size:13px;color:var(--t2);margin:0 0 12px">
@@ -7903,6 +7909,11 @@ const APP_NAME = "9 Mountains Prospecting & Cold-Calling Dashboard";
 // Newest first. Bump the decimal for routine releases; reserve a major bump (2.0)
 // for a genuinely big release. Each entry: {v, date, title, changes:[...]}.
 const CHANGELOG = [
+  {v:"3.2",date:"2026-12-14",title:"Notification rules: edit who gets which email, when, and what it says",changes:[
+      "Settings \u2192 Notifications now has rules. Each rule sets WHEN it is sent (a Stage is set, and/or a call outcome is saved), WHO gets it (To and Cc \u2013 any number of addresses) and WHAT it says.",
+      "The email subject and content are editable with bold, italic, underline, bullet list, text colour and background colour, plus \u201CInsert field\u201D for the charity name, contact, notes and so on. The standard Meeting Secured email is the starting rule.",
+      "\u201CSend test of this rule\u201D sends a sample to an address you type. Each rule can be told not to repeat for the same charity within a number of days."
+    ]},
   {v:"3.1",date:"2026-12-14",title:"Call History: admin Test email button",changes:[
       "In Daily Calling \u2192 Call History, administrators now see a \u201C\u2709 Test email\u201D button under the Stage of every charity set to Meeting secured. It sends a TEST copy of the meeting email, built from that charity\u2019s real call, to an address you type. The team is not emailed."
     ]},
@@ -13404,16 +13415,18 @@ function switchAdminTab(tab){
   // The SQL tab benefits from more horizontal room for results — widen the
   // modal while it's active, revert for the other, narrower tabs.
   const modalBox=document.querySelector('#admin-modal .modal');
-  if(modalBox) modalBox.style.maxWidth=(tab==='dropdowns')?'min(960px,94vw)':((tab==='sql')?'820px':'540px');
+  if(modalBox) modalBox.style.maxWidth=(tab==='dropdowns'||tab==='notify')?'min(960px,94vw)':((tab==='sql')?'820px':'540px');
   if(tab==='dropdowns') loadDropdownOptionsTab();
   if(tab==='notify') loadNotifySettings();
 }
-// ── Notifications settings (admin) ─────────────────────────────────────────
+// ── Notifications settings (admin): server + rules ─────────────────────────
+let ntRules=[], ntFields=[], ntStages=[], ntOutcomes=[], ntDefaultBody='', ntDefaultSubject='';
+let ntRange=null, ntRangeEditor=null;
 function applyNotifyPreset(key){
   if(key!=='brevo') return;
   const set=(id,v)=>{ const e=document.getElementById(id); if(e) e.value=v; };
   set('nt-host','smtp-relay.brevo.com'); set('nt-port',587); set('nt-sec','starttls');
-  notifyStatus('Brevo: use the SMTP login and key from Brevo (Settings \u2192 SMTP &amp; API), and make sure the sender address is verified there.','ok');
+  notifyStatus('Brevo: use the SMTP login and key from Brevo (Settings → SMTP &amp; API), and make sure the sender address is verified there.','ok');
 }
 function notifyStatus(msg, kind){
   const st=document.getElementById('nt-status'); if(!st) return;
@@ -13422,60 +13435,223 @@ function notifyStatus(msg, kind){
 }
 function loadNotifySettings(){
   fetch('/api/admin/notify_settings').then(r=>r.json()).then(d=>{
-    if(!d.ok){ notifyStatus('\u26a0 '+esc(d.error||'Could not load'),'err'); return; }
+    if(!d.ok){ notifyStatus('⚠ '+esc(d.error||'Could not load'),'err'); return; }
     const c=d.settings||{};
     const set=(id,v)=>{ const e=document.getElementById(id); if(e) e.value=(v===undefined||v===null)?'':v; };
     const en=document.getElementById('nt-enabled'); if(en) en.checked=!!c.enabled;
-    set('nt-to',(c.to||'').split(',').map(s=>s.trim()).filter(Boolean).join('\n'));
     set('nt-host',c.smtp_host); set('nt-port',c.smtp_port); set('nt-sec',c.smtp_security);
     set('nt-user',c.smtp_user); set('nt-from',c.smtp_from); set('nt-fromname',c.smtp_from_name);
     const pw=document.getElementById('nt-pass');
     if(pw){ pw.value=''; pw.placeholder = c.has_password
-      ? (c.key_source==='server' ? 'using the key set on the server \u2014 type here to replace it' : 'saved \u2014 leave blank to keep it')
+      ? (c.key_source==='server' ? 'using the key set on the server — type here to replace it' : 'saved — leave blank to keep it')
       : 'paste the SMTP key'; }
     const warn=document.getElementById('nt-warn');
     if(warn){
       if(!c.encryption_available){
         warn.style.display='block';
-        warn.innerHTML='<strong>\u26a0 The key can\u2019t be stored securely yet.</strong><br>'+esc(c.encryption_detail||'Server encryption is unavailable.');
+        warn.innerHTML='<strong>⚠ The key can’t be stored securely yet.</strong><br>'+esc(c.encryption_detail||'Server encryption is unavailable.');
       } else warn.style.display='none';
     }
   }).catch(()=>{});
+  loadNotifyRules();
 }
 function notifyPayload(){
   const g=id=>(document.getElementById(id)||{}).value||'';
-  return {enabled:!!(document.getElementById('nt-enabled')||{}).checked, to:g('nt-to'),
+  return {enabled:!!(document.getElementById('nt-enabled')||{}).checked,
           smtp_host:g('nt-host'), smtp_port:g('nt-port'), smtp_security:g('nt-sec'),
           smtp_user:g('nt-user'), password:g('nt-pass'), smtp_from:g('nt-from'), smtp_from_name:g('nt-fromname')};
 }
 function saveNotifySettings(){
-  notifyStatus('Saving\u2026','warn');
+  notifyStatus('Saving…','warn');
   fetch('/api/admin/notify_settings',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify(notifyPayload())}).then(r=>r.json()).then(d=>{
       if(!d.ok){
-        notifyStatus('\u26a0 '+esc(d.error||'Could not save')+(d.detail?'<br><span style="color:var(--t2)">'+esc(d.detail)+'</span>':''),'err');
+        notifyStatus('⚠ '+esc(d.error||'Could not save')+(d.detail?'<br><span style="color:var(--t2)">'+esc(d.detail)+'</span>':''),'err');
         return;
       }
-      notifyStatus('\u2713 Saved. Press \u201cSend test email\u201d to check it works.','ok');
+      notifyStatus('✓ Saved. Press “Send test email” to check it works.','ok');
       loadNotifySettings();
-    }).catch(e=>notifyStatus('\u26a0 '+esc(e.message),'err'));
+    }).catch(e=>notifyStatus('⚠ '+esc(e.message),'err'));
 }
 function clearNotifyKey(){
   if(!confirm('Remove the saved SMTP key? Emails will stop until a new key is saved.')) return;
   const body=Object.assign(notifyPayload(),{clear_password:'1',password:''});
   fetch('/api/admin/notify_settings',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify(body)}).then(r=>r.json()).then(d=>{
-      if(!d.ok){ notifyStatus('\u26a0 '+esc(d.error||'Could not clear'),'err'); return; }
-      notifyStatus('\u2713 Key removed.','ok'); loadNotifySettings();
-    }).catch(e=>notifyStatus('\u26a0 '+esc(e.message),'err'));
+      if(!d.ok){ notifyStatus('⚠ '+esc(d.error||'Could not clear'),'err'); return; }
+      notifyStatus('✓ Key removed.','ok'); loadNotifySettings();
+    }).catch(e=>notifyStatus('⚠ '+esc(e.message),'err'));
+}
+function ntAsk(msg){
+  let last=''; try{ last=localStorage.getItem('mtgPreviewTo')||''; }catch(e){}
+  const to=prompt(msg, last);
+  if(!to || !to.trim()) return '';
+  try{ localStorage.setItem('mtgPreviewTo', to.trim()); }catch(e){}
+  return to.trim();
 }
 function testNotifyEmail(){
-  notifyStatus('Sending a test email\u2026','warn');
-  fetch('/api/admin/notify_test',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+  const to=ntAsk('Send a short server test email to which address?');
+  if(!to) return;
+  notifyStatus('Sending a test email…','warn');
+  fetch('/api/admin/notify_test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to})})
     .then(r=>r.json()).then(d=>{
-      if(d.ok){ notifyStatus('\u2713 '+esc(d.message),'ok'); return; }
-      notifyStatus('\u26a0 '+esc(d.error||'Test failed')+(d.hint?'<br><span style="color:var(--t2)">'+esc(d.hint)+'</span>':''),'err');
-    }).catch(e=>notifyStatus('\u26a0 '+esc(e.message),'err'));
+      if(d.ok){ notifyStatus('✓ '+esc(d.message),'ok'); return; }
+      notifyStatus('⚠ '+esc(d.error||'Test failed')+(d.hint?'<br><span style="color:var(--t2)">'+esc(d.hint)+'</span>':''),'err');
+    }).catch(e=>notifyStatus('⚠ '+esc(e.message),'err'));
+}
+
+// ── Rules ──
+function ntRulesStatus(msg, kind){
+  const st=document.getElementById('nt-rules-status'); if(!st) return;
+  st.innerHTML=msg;
+  st.style.color = kind==='ok' ? 'var(--green)' : (kind==='warn' ? 'var(--orange)' : 'var(--red)');
+}
+function loadNotifyRules(){
+  fetch('/api/admin/notify_rules').then(r=>r.json()).then(d=>{
+    if(!d.ok){ const b=document.getElementById('nt-rules'); if(b) b.innerHTML='<div class="err-box">⚠ '+esc(d.error||'Could not load rules')+'</div>'; return; }
+    ntRules=d.rules||[]; ntFields=d.fields||[]; ntStages=d.stages||[]; ntOutcomes=d.outcomes||[];
+    ntDefaultBody=d.default_body||''; ntDefaultSubject=d.default_subject||'';
+    ntRenderRules(-1);
+  }).catch(e=>{ const b=document.getElementById('nt-rules'); if(b) b.innerHTML='<div class="err-box">⚠ '+esc(e.message)+'</div>'; });
+}
+function ntOptions(list, cur){
+  const all=list.slice(); if(cur && !all.includes(cur)) all.push(cur);
+  return '<option value="">— none —</option>'+all.map(v=>'<option value="'+esc(v)+'"'+(v===cur?' selected':'')+'>'+esc(v)+'</option>').join('');
+}
+function ntFieldOptions(){
+  return '<option value="">Insert field…</option>'+ntFields.map(f=>'<option value="'+esc(f.key)+'">'+esc(f.label)+'</option>').join('');
+}
+function ntRenderRules(openIdx){
+  const box=document.getElementById('nt-rules'); if(!box) return;
+  if(!ntRules.length){ box.innerHTML='<div style="color:var(--t3);font-size:12.5px;padding:6px 0">No rules yet — no emails will be sent. Press “+ New rule”.</div>'; return; }
+  const tb='style="padding:3px 8px;min-width:28px" onmousedown="event.preventDefault()"';
+  box.innerHTML=ntRules.map((r,i)=>{
+    const when=[r.stage?('Stage set to “'+esc(r.stage)+'”'):'', r.outcome?('call outcome “'+esc(r.outcome)+'”'):''].filter(Boolean).join(' or ')||'no trigger chosen';
+    return `<details class="nt-rule" id="ntr-${i}" ${i===openIdx?'open':''} style="border:1px solid var(--border);border-radius:8px;margin-bottom:8px;background:var(--s1,#fff)">
+      <summary style="cursor:pointer;padding:8px 10px;font-size:13px"><strong>${esc(r.name||'Untitled rule')}</strong>
+        <span style="color:var(--t3)"> — when ${when}</span>
+        <span style="float:right;font-size:11px;font-weight:700;color:${r.enabled?'var(--green)':'var(--t3)'}">${r.enabled?'ON':'OFF'}</span></summary>
+      <div style="padding:6px 12px 12px;font-size:13px">
+        <div style="display:grid;grid-template-columns:130px 1fr;gap:8px 10px;align-items:center">
+          <label>Rule name</label><input id="ntr-name-${i}" value="${esc(r.name||'')}" style="width:100%">
+          <label>Active</label><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="ntr-en-${i}" ${r.enabled?'checked':''}> This rule is switched on</label>
+          <label>Send when</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <span>a charity’s Stage is set to</span><select id="ntr-stage-${i}">${ntOptions(ntStages,r.stage||'')}</select>
+            <span>or a call is saved with outcome</span><select id="ntr-out-${i}">${ntOptions(ntOutcomes,r.outcome||'')}</select>
+          </div>
+          <label>Don’t repeat</label>
+          <div>for the same charity within <input type="number" min="0" max="365" id="ntr-days-${i}" value="${esc(r.once_days===undefined?14:r.once_days)}" style="width:64px"> days <span style="color:var(--t3)">(0 = send every time)</span></div>
+          <label style="align-self:start;padding-top:6px">To</label>
+          <div><textarea id="ntr-to-${i}" rows="2" style="width:100%" placeholder="nick@9mountains.co.uk, nadira@9mountains.co.uk">${esc(r.to||'')}</textarea></div>
+          <label style="align-self:start;padding-top:6px">Cc</label>
+          <div><textarea id="ntr-cc-${i}" rows="1" style="width:100%" placeholder="optional">${esc(r.cc||'')}</textarea>
+            <div style="font-size:11.5px;color:var(--t3);line-height:1.45;margin-top:3px"><strong>Several addresses:</strong> separate them with a comma, a semicolon or a new line, e.g. <code>nick@9mountains.co.uk, nadira@9mountains.co.uk</code>. Everyone in To and Cc can see each other’s address.</div></div>
+          <label>Subject</label>
+          <div style="display:flex;gap:6px"><input id="ntr-subj-${i}" value="${esc(r.subject||'')}" style="flex:1">
+            <select onchange="ntInsertSubject(${i},this)" style="max-width:150px">${ntFieldOptions()}</select></div>
+        </div>
+        <div style="margin:10px 0 4px;font-size:11px;font-weight:700;color:var(--t3);text-transform:uppercase">Email content</div>
+        <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-bottom:5px">
+          <button type="button" class="btn btn-outline btn-sm" ${tb} onclick="ntCmd(${i},'bold')" title="Bold"><b>B</b></button>
+          <button type="button" class="btn btn-outline btn-sm" ${tb} onclick="ntCmd(${i},'italic')" title="Italic"><i>I</i></button>
+          <button type="button" class="btn btn-outline btn-sm" ${tb} onclick="ntCmd(${i},'underline')" title="Underline"><u>U</u></button>
+          <button type="button" class="btn btn-outline btn-sm" ${tb} onclick="ntCmd(${i},'insertUnorderedList')" title="Bulleted list">• List</button>
+          <label style="display:flex;align-items:center;gap:3px;font-size:12px" title="Text colour">A <input type="color" value="#c0392b" onchange="ntColor(${i},'foreColor',this.value)" style="width:28px;height:24px;padding:0;border:1px solid var(--border)"></label>
+          <label style="display:flex;align-items:center;gap:3px;font-size:12px" title="Background colour (highlight)">Bg <input type="color" value="#fff3a3" onchange="ntColor(${i},'hiliteColor',this.value)" style="width:28px;height:24px;padding:0;border:1px solid var(--border)"></label>
+          <button type="button" class="btn btn-outline btn-sm" ${tb} onclick="ntCmd(${i},'removeFormat')" title="Clear formatting">Clear</button>
+          <select onchange="ntInsertBody(${i},this)">${ntFieldOptions()}</select>
+        </div>
+        <div id="ntr-body-${i}" contenteditable="true" spellcheck="true" style="min-height:200px;max-height:380px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:10px;background:#fff;color:#222;font:13px/1.45 Segoe UI,Arial,sans-serif"></div>
+        <div style="font-size:11.5px;color:var(--t3);margin-top:4px;line-height:1.45">Fields like <code>{{charity_name}}</code> are replaced with the real details when the email is sent. A line whose fields are all empty (for example no website) is left out automatically.</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+          <button type="button" class="btn btn-outline btn-sm" onclick="ntTestRule(${i})">&#9993; Send test of this rule</button>
+          <button type="button" class="btn btn-outline btn-sm" onclick="ntResetRule(${i})">Reset wording to default</button>
+          <button type="button" class="btn btn-outline btn-sm" style="color:var(--red)" onclick="ntDeleteRule(${i})">Delete rule</button>
+        </div>
+      </div></details>`;
+  }).join('');
+  ntRules.forEach((r,i)=>{ const ed=document.getElementById('ntr-body-'+i); if(ed) ed.innerHTML=r.body||''; });
+}
+// remember the caret/selection inside an editor, because clicking a colour box or a dropdown moves focus away
+document.addEventListener('selectionchange',()=>{
+  const s=window.getSelection(); if(!s||!s.rangeCount) return;
+  const r=s.getRangeAt(0); let n=r.commonAncestorContainer; if(n&&n.nodeType===3) n=n.parentNode;
+  const ed=n&&n.closest?n.closest('[id^="ntr-body-"]'):null;
+  if(ed){ ntRange=r.cloneRange(); ntRangeEditor=ed; }
+});
+function ntFocus(i){
+  const ed=document.getElementById('ntr-body-'+i); if(!ed) return null;
+  ed.focus();
+  if(ntRange && ntRangeEditor===ed){ const s=window.getSelection(); s.removeAllRanges(); s.addRange(ntRange); }
+  return ed;
+}
+function ntCmd(i,cmd){
+  if(!ntFocus(i)) return;
+  document.execCommand('styleWithCSS',false,false);      // plain <b> <i> <u> tags: the most reliable in email programs
+  document.execCommand(cmd,false,null);
+}
+function ntColor(i,cmd,val){
+  if(!ntFocus(i)) return;
+  document.execCommand('styleWithCSS',false,true);
+  document.execCommand(cmd,false,val);
+}
+function ntInsertBody(i,sel){
+  const key=sel.value; sel.value=''; if(!key) return;
+  if(!ntFocus(i)) return;
+  document.execCommand('insertText',false,'{{'+key+'}}');
+}
+function ntInsertSubject(i,sel){
+  const key=sel.value; sel.value=''; if(!key) return;
+  const inp=document.getElementById('ntr-subj-'+i); if(!inp) return;
+  const a=inp.selectionStart===undefined?inp.value.length:inp.selectionStart, b=inp.selectionEnd===undefined?a:inp.selectionEnd;
+  const t='{{'+key+'}}';
+  inp.value=inp.value.slice(0,a)+t+inp.value.slice(b);
+  inp.focus(); inp.setSelectionRange(a+t.length,a+t.length);
+}
+function ntCollect(i){
+  const g=id=>{ const e=document.getElementById(id); return e?e.value:''; };
+  const old=ntRules[i]||{};
+  return {id:old.id||'', name:g('ntr-name-'+i), enabled:!!(document.getElementById('ntr-en-'+i)||{}).checked,
+          stage:g('ntr-stage-'+i), outcome:g('ntr-out-'+i), once_days:g('ntr-days-'+i),
+          to:g('ntr-to-'+i), cc:g('ntr-cc-'+i), subject:g('ntr-subj-'+i),
+          body:(document.getElementById('ntr-body-'+i)||{}).innerHTML||''};
+}
+function ntCollectAll(){ return ntRules.map((_,i)=>ntCollect(i)); }
+function ntAddRule(){
+  ntRules=ntCollectAll();
+  ntRules.push({id:'',name:'New rule',enabled:true,stage:'',outcome:'',to:'',cc:'',once_days:14,subject:ntDefaultSubject,body:ntDefaultBody});
+  ntRenderRules(ntRules.length-1);
+  ntRulesStatus('New rule added — fill it in, then press “Save rules”.','warn');
+}
+function ntDeleteRule(i){
+  if(!confirm('Delete this rule? It will stop sending as soon as you press Save rules.')) return;
+  ntRules=ntCollectAll(); ntRules.splice(i,1); ntRenderRules(-1);
+  ntRulesStatus('Rule removed — press “Save rules” to keep this change.','warn');
+}
+function ntResetRule(i){
+  if(!confirm('Replace this rule’s subject and email content with the standard wording?')) return;
+  const sj=document.getElementById('ntr-subj-'+i), ed=document.getElementById('ntr-body-'+i);
+  if(sj) sj.value=ntDefaultSubject; if(ed) ed.innerHTML=ntDefaultBody;
+}
+function ntSaveRules(){
+  const rules=ntCollectAll();
+  ntRulesStatus('Saving…','warn');
+  fetch('/api/admin/notify_rules',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rules})})
+    .then(r=>r.json()).then(d=>{
+      if(!d.ok){ ntRulesStatus('⚠ '+esc(d.error||'Could not save'),'err'); return; }
+      ntRules=d.rules||[]; ntRenderRules(-1);
+      ntRulesStatus('✓ Saved. Use “Send test of this rule” to check each one.','ok');
+    }).catch(e=>ntRulesStatus('⚠ '+esc(e.message),'err'));
+}
+function ntTestRule(i){
+  const to=ntAsk('Send a TEST of this rule (with sample details) to which address?\n(Only this address gets it – not the rule’s To/Cc.)');
+  if(!to) return;
+  ntRulesStatus('Sending test…','warn');
+  fetch('/api/admin/notify_preview',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({rule:ntCollect(i),to})}).then(r=>r.json()).then(d=>{
+      ntRulesStatus(d.ok?'✓ '+esc(d.message):'⚠ '+esc(d.error||'Test failed'), d.ok?'ok':'err');
+    }).catch(e=>ntRulesStatus('⚠ '+esc(e.message),'err'));
 }
 
 // ── Admin: Call Outcome / Stage dropdown management ──────────────────────────
