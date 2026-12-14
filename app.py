@@ -8694,7 +8694,7 @@ NOTIFY_DEFAULT_BODY = (
 def _notify_default_rule(to=""):
     return {"id": "meeting-secured", "name": "Meeting secured", "enabled": True,
             "stage": "Meeting secured", "outcome": "Meeting secured", "to": to, "cc": "",
-            "subject": NOTIFY_DEFAULT_SUBJECT, "body": NOTIFY_DEFAULT_BODY, "once_days": 14}
+            "subject": NOTIFY_DEFAULT_SUBJECT, "body": NOTIFY_DEFAULT_BODY, "once_days": 14, "maximizer_note": True}
 
 # -- tiny allow-list HTML sanitiser (the body is rich text typed by an admin and sent as email) --
 from html.parser import HTMLParser as _HTMLParser
@@ -8872,7 +8872,8 @@ def _notify_clean_rule(r):
     rid = re.sub(r"[^a-zA-Z0-9_-]", "", str(r.get("id", "")))[:40] or ("r" + _secrets.token_hex(4))
     return {"id": rid, "name": name, "enabled": enabled, "stage": stage, "outcome": outcome,
             "to": ", ".join(to), "cc": ", ".join(cc), "subject": str(r.get("subject", "")).strip()[:250] or NOTIFY_DEFAULT_SUBJECT,
-            "body": body, "once_days": once}, ""
+            "body": body, "once_days": once,
+            "maximizer_note": bool(r.get("maximizer_note", r.get("id") == "meeting-secured"))}, ""
 
 def _notify_rules():
     raw = _notify_saved().get("rules", "")
@@ -8929,8 +8930,40 @@ def _notify_rules_run(reg, caller_hint="", stage="", outcome=""):
                 db_exec("DELETE FROM notify_sent WHERE rule_id=? AND reg_number=?", (rid, reg))   # allow a retry
                 print(f"[notify] FAILED rule '{rule.get('name')}' for {reg}: {str(e)[:200]}"); continue
             print(f"[notify] rule '{rule.get('name')}' sent for {reg} to {len(to)} To + {len(cc)} Cc")
+            if rule.get("maximizer_note", rid == "meeting-secured"):
+                print(f"[notify] Maximizer note for {reg}: " + _notify_log_to_maximizer(reg, fields.get("caller", caller_hint), to, cc, subject, text_s))
     except Exception as e:
         print(f"[notify] FAILED for {reg}: {str(e)[:200]}")
+
+def _notify_log_to_maximizer(reg, caller, to, cc, subject, text_body):
+    """After a rule's email has been sent: make sure the charity exists in Maximizer (create the address-book entry
+    if it is missing) and add a Note recording the email. Never raises; returns a short status for the log."""
+    reg = str(reg)
+    try:
+        found = mx_find_by_org_number(reg)
+        key = (found or {}).get("key", "")
+        created = False
+        if not key:
+            c = dict(_meeting_charity_data(reg)); c["reg_number"] = reg
+            if not c.get("name"):
+                nm = db_query("SELECT name FROM called_log WHERE reg_number=? AND name<>'' LIMIT 1", (reg,))
+                if nm: c["name"] = nm[0][0]
+            do_sync_one(reg, c, caller or "", "calling")          # creates the entry (and pushes pending call notes)
+            found = mx_find_by_org_number(reg)
+            key = (found or {}).get("key", ""); created = bool(key)
+        if not key:
+            return "charity not in Maximizer and could not be created"
+        ts = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+        log = "✉️ Notification email sent\nTo: " + ", ".join(to)
+        if cc: log += "\nCc: " + ", ".join(cc)
+        log += f"\nSubject: {subject}\n\n{text_body}"
+        resp = mx_create_note(key, log, caller or "", timestamp=ts)
+        ok = bool(resp and resp.get("Code") == 0)
+        db_exec("INSERT INTO comment_history(reg_number,page,text,caller,timestamp,synced_to_maximizer) VALUES(?,?,?,?,?,?)",
+                (reg, "calling", log, caller or "", ts, 1 if ok else 0))
+        return ("created the Maximizer entry and " if created else "") + ("added the note" if ok else "note was not accepted by Maximizer (kept in dashboard history)")
+    except Exception as e:
+        return f"Maximizer step failed: {str(e)[:160]}"
 
 def _start_notify_rules(reg, caller_hint="", stage="", outcome=""):
     threading.Thread(target=_notify_rules_run, args=(reg, caller_hint, stage, outcome), daemon=True).start()

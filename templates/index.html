@@ -7909,6 +7909,9 @@ const APP_NAME = "9 Mountains Prospecting & Cold-Calling Dashboard";
 // Newest first. Bump the decimal for routine releases; reserve a major bump (2.0)
 // for a genuinely big release. Each entry: {v, date, title, changes:[...]}.
 const CHANGELOG = [
+  {v:"3.3",date:"2026-12-14",title:"Notification rules can add a note in Maximizer",changes:[
+      "Each rule has a new tick box: \u201CAlso add a note to the charity in Maximizer\u201D. When the email is sent, the note (who it went to, subject and full text) is added against the charity, and the Maximizer entry is created first if the charity isn\u2019t there yet. Switched on for the standard Meeting Secured rule."
+    ]},
   {v:"3.2",date:"2026-12-14",title:"Notification rules: edit who gets which email, when, and what it says",changes:[
       "Settings \u2192 Notifications now has rules. Each rule sets WHEN it is sent (a Stage is set, and/or a call outcome is saved), WHO gets it (To and Cc \u2013 any number of addresses) and WHAT it says.",
       "The email subject and content are editable with bold, italic, underline, bullet list, text colour and background colour, plus \u201CInsert field\u201D for the charity name, contact, notes and so on. The standard Meeting Secured email is the starting rule.",
@@ -13542,6 +13545,8 @@ function ntRenderRules(openIdx){
           </div>
           <label>Don’t repeat</label>
           <div>for the same charity within <input type="number" min="0" max="365" id="ntr-days-${i}" value="${esc(r.once_days===undefined?14:r.once_days)}" style="width:64px"> days <span style="color:var(--t3)">(0 = send every time)</span></div>
+          <label>Maximizer</label>
+          <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="ntr-mx-${i}" ${r.maximizer_note?'checked':''}> Also add a note to the charity in Maximizer <span style="color:var(--t3)">(the entry is created if it isn\u2019t there)</span></label>
           <label style="align-self:start;padding-top:6px">To</label>
           <div><textarea id="ntr-to-${i}" rows="2" style="width:100%" placeholder="nick@9mountains.co.uk, nadira@9mountains.co.uk">${esc(r.to||'')}</textarea></div>
           <label style="align-self:start;padding-top:6px">Cc</label>
@@ -13613,14 +13618,14 @@ function ntCollect(i){
   const g=id=>{ const e=document.getElementById(id); return e?e.value:''; };
   const old=ntRules[i]||{};
   return {id:old.id||'', name:g('ntr-name-'+i), enabled:!!(document.getElementById('ntr-en-'+i)||{}).checked,
-          stage:g('ntr-stage-'+i), outcome:g('ntr-out-'+i), once_days:g('ntr-days-'+i),
+          stage:g('ntr-stage-'+i), outcome:g('ntr-out-'+i), once_days:g('ntr-days-'+i),maximizer_note:!!(document.getElementById('ntr-mx-'+i)||{}).checked,
           to:g('ntr-to-'+i), cc:g('ntr-cc-'+i), subject:g('ntr-subj-'+i),
           body:(document.getElementById('ntr-body-'+i)||{}).innerHTML||''};
 }
 function ntCollectAll(){ return ntRules.map((_,i)=>ntCollect(i)); }
 function ntAddRule(){
   ntRules=ntCollectAll();
-  ntRules.push({id:'',name:'New rule',enabled:true,stage:'',outcome:'',to:'',cc:'',once_days:14,subject:ntDefaultSubject,body:ntDefaultBody});
+  ntRules.push({id:'',name:'New rule',enabled:true,stage:'',outcome:'',to:'',cc:'',once_days:14,maximizer_note:false,subject:ntDefaultSubject,body:ntDefaultBody});
   ntRenderRules(ntRules.length-1);
   ntRulesStatus('New rule added — fill it in, then press “Save rules”.','warn');
 }
