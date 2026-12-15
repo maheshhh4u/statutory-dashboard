@@ -18,14 +18,26 @@ Env (in /etc/9mountains/statutory-dashboard.env, or platform.env on older server
   KPI_LIST_ID     default f27070a5-14be-457e-a081-53a346e00cbf  (KPI Snapshots)
   KPI_OWNER_ID    default 18  (SharePoint user id of the snapshot owner, Judi)
 
+Brevo (optional, added v2): when BREVO_API_KEY is set, the same run also writes the week's Brevo email figures
+(KPI SM10 "Emails delivered", summed over the automations in BREVO_WORKFLOW_IDS, default 3,8,10). Opens and clicks
+(SM10b / SM10c) are written only when KPI_BREVO_EXTRA=1 - set that AFTER the two Metric choices exist in the list.
+A Brevo problem never stops the calling rows from being written; it is logged and the run exits with code 1.
+  BREVO_API_KEY           the "9M platform - weekly KPI feed" key (read-only use; restricted to this server's IP in Brevo)
+  BREVO_WORKFLOW_IDS      default 3,8,10  (Welcome flow & Trail cards / Resend through welcome flow / ... IT 4.6)
+  KPI_BREVO_EXTRA         1 = also write Emails opened (SM10b) and Emails clicked (SM10c)
+
 Run:  venv/bin/python ops/weekly_kpi_feed.py --env /etc/9mountains/statutory-dashboard.env --dry-run
       venv/bin/python ops/weekly_kpi_feed.py --env /etc/9mountains/statutory-dashboard.env
       venv/bin/python ops/weekly_kpi_feed.py --check      (sign in + read the list only; writes nothing)
 Options: --week-ending YYYY-MM-DD (a Sunday; default = most recent Sunday)
+         --no-brevo         skip the Brevo rows for this run
+         --backfill         write the CALLING rows for every earlier completed week that has data and is not in the list
+                            yet (oldest first; --max-weeks N limits it to the most recent N missing weeks; combine with
+                            --dry-run to only list the weeks and their totals). Brevo rows are never back-filled.
 A week that is already in the list is skipped (safe to re-run). Exit code 0 = OK, 1 = error.
 """
 import os, sys, json, argparse
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, time as dtime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import requests
 
@@ -41,6 +53,15 @@ METRICS = [
     ("meaningful_interactions", "Meaningful interactions", "SM05d"),
     ("meetings_booked",         "Meetings booked",         "SM06"),
     ("email_followups",         "Follow-up emails",        "SM05e"),
+]
+
+BREVO = "https://api.brevo.com/v3"
+DEF_BREVO_WORKFLOWS = "3,8,10"
+# (key in the summed Brevo email metrics, Metric choice in KPI Snapshots, KPI id, written by default?)
+BREVO_METRICS = [
+    ("delivered", "Emails delivered", "SM10",  True),
+    ("opens",     "Emails opened",    "SM10b", False),
+    ("clicks",    "Emails clicked",   "SM10c", False),
 ]
 
 def log(*a):
@@ -106,6 +127,81 @@ def build_rows(week_end, total, by_caller, owner_id):
         })
     return rows
 
+def uk_week_utc(week_end):
+    """Monday 00:00 -> Sunday 23:59:59 UK time, as UTC timestamps for the Brevo API."""
+    start = datetime.combine(week_end - timedelta(days=6), dtime(0, 0), tzinfo=UK)
+    end = datetime.combine(week_end + timedelta(days=1), dtime(0, 0), tzinfo=UK) - timedelta(seconds=1)
+    f = lambda d: d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return f(start), f(end)
+
+def brevo_get(path, key, params=None):
+    last = ""
+    for attempt in range(3):
+        r = requests.get(BREVO + path, headers={"api-key": key, "accept": "application/json"}, params=params, timeout=30)
+        if r.status_code == 200:
+            return r.json()
+        last = f"HTTP {r.status_code} {r.text[:200]}"
+        if r.status_code not in (429, 503):
+            break
+        import time as _t; _t.sleep(2 * (attempt + 1))
+    raise RuntimeError(f"Brevo GET {path} failed: {last}")
+
+def brevo_week(week_end, key, ids):
+    """Email metrics for the UK Mon-Sun week, summed over the automations. Returns (totals, per-workflow)."""
+    f, t = uk_week_utc(week_end)
+    per = {}
+    for wid in ids:
+        d = brevo_get(f"/automation/workflows/{wid}/metrics", key, {"from_date": f, "to_date": t})
+        em = (d.get("channels") or {}).get("email") or {}
+        per[wid] = {"name": d.get("name", ""), **{k: int(em.get(k) or 0) for k in
+                    ("delivered", "opens", "unique_opens", "clicks", "unique_clicks")}}
+    totals = {k: sum(p[k] for p in per.values()) for k in ("delivered", "opens", "unique_opens", "clicks", "unique_clicks")}
+    return totals, per, (f, t)
+
+def build_brevo_rows(week_end, totals, per, span, owner_id, extra):
+    we = week_end.isoformat()
+    now = datetime.now(ZoneInfo("UTC")).strftime("%Y-%m-%dT%H:%M:%SZ")
+    split = "; ".join(f"#{w} {p['name'] or '?'}: {p['delivered']} delivered" for w, p in per.items())
+    rows = []
+    for k, metric, kpi, default_on in BREVO_METRICS:
+        if not default_on and not extra:
+            continue
+        note = (f"Brevo automations weekly feed. KPI {kpi}. UK week Mon-Sun ({span[0]} to {span[1]} UTC). "
+                f"Sum of automations {', '.join('#' + str(w) for w in per)}. {split}.")
+        if k == "opens":
+            note += f" Unique opens {totals['unique_opens']}."
+        if k == "clicks":
+            note += f" Unique clicks {totals['unique_clicks']}."
+        rows.append({
+            "Title": f"{we} {kpi} 9M", "Metric": metric, "Company_x0020_Scope": "9M", "Week_x0020_Ending": we,
+            "Breakdown": "All", "Definition_x0020_Version": "v1", "Value": int(totals.get(k) or 0),
+            "Unknown_x0020_Count": 0, "As_x0020_Of": now, "Snapshot_x0020_OwnerLookupId": str(owner_id),
+            "Entry_x0020_Type": "Original", "Notes": note})
+    return rows
+
+def backfill_weeks(app_module, last_end, max_weeks=None):
+    """Completed UK weeks (as Sundays) from the first week with calls up to last_end, oldest first."""
+    r = app_module.db_query("SELECT MIN(timestamp) FROM call_log WHERE timestamp IS NOT NULL AND timestamp<>''")
+    first = str(r[0][0])[:10] if r and r[0][0] else ""
+    if not first:
+        return []
+    d0 = date.fromisoformat(first)
+    sunday = d0 + timedelta(days=(6 - d0.weekday()) % 7)      # the Sunday that ends the first week with data
+    weeks = []
+    while sunday <= last_end:
+        weeks.append(sunday); sunday += timedelta(days=7)
+    return weeks[-max_weeks:] if max_weeks else weeks
+
+def write_rows(g, site_id, list_id, week_end, rows):
+    done = existing_titles(g, site_id, list_id, week_end)
+    written = 0
+    for row in rows:
+        if row["Title"] in done:
+            log(f"skip (already written): {row['Title']}"); continue
+        g.post(f"/sites/{site_id}/lists/{list_id}/items", {"fields": row})
+        written += 1
+    return written
+
 class Graph:
     def __init__(self, tenant, client_id, secret):
         r = requests.post(f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token", data={
@@ -143,47 +239,85 @@ def main():
     ap.add_argument("--app-dir", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     ap.add_argument("--week-ending")
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--check", action="store_true", help="sign in and read the KPI Snapshots list; writes nothing")
+    ap.add_argument("--check", action="store_true", help="sign in and read the KPI Snapshots list (and Brevo); writes nothing")
+    ap.add_argument("--no-brevo", action="store_true")
+    ap.add_argument("--backfill", action="store_true")
+    ap.add_argument("--max-weeks", type=int)
     a = ap.parse_args()
+    brevo_failed = False
     try:
         if a.env and os.path.exists(a.env):
             load_env(a.env)
         elif a.env:
             log(f"env file {a.env} not found - using the current environment")
+        brevo_key = "" if a.no_brevo else os.environ.get("BREVO_API_KEY", "").strip()
+        wf_ids = [int(x) for x in os.environ.get("BREVO_WORKFLOW_IDS", DEF_BREVO_WORKFLOWS).replace(";", ",").split(",") if x.strip()]
+        extra = os.environ.get("KPI_BREVO_EXTRA", "").strip() in ("1", "true", "yes")
+        owner = os.environ.get("KPI_OWNER_ID", "18")
+        need_graph = [v for v in ("GRAPH_TENANT_ID", "GRAPH_CLIENT_ID", "GRAPH_CLIENT_SECRET") if not os.environ.get(v)]
         if a.check:
-            need = [v for v in ("GRAPH_TENANT_ID", "GRAPH_CLIENT_ID", "GRAPH_CLIENT_SECRET") if not os.environ.get(v)]
-            if need:
-                raise RuntimeError("missing in env file: " + ", ".join(need))
+            if need_graph:
+                raise RuntimeError("missing in env file: " + ", ".join(need_graph))
             g = Graph(os.environ["GRAPH_TENANT_ID"], os.environ["GRAPH_CLIENT_ID"], os.environ["GRAPH_CLIENT_SECRET"])
             site = g.get(f"/sites/{os.environ.get('KPI_SITE', DEF_SITE)}?$select=id,webUrl")
             lst = g.get(f"/sites/{site['id']}/lists/{os.environ.get('KPI_LIST_ID', DEF_LIST)}?$select=displayName")
             log(f"CHECK OK: signed in, can read site {site.get('webUrl')} and list '{lst.get('displayName')}'. Nothing written.")
+            if brevo_key:
+                for wid in wf_ids:
+                    d = brevo_get(f"/automation/workflows/{wid}/metrics", brevo_key, {"date_range": "last_7_days"})
+                    em = (d.get("channels") or {}).get("email") or {}
+                    log(f"BREVO OK: automation #{wid} '{d.get('name')}' ({d.get('status')}): last 7 days delivered {em.get('delivered')}, "
+                        f"opens {em.get('opens')}, clicks {em.get('clicks')}. Nothing written.")
+            else:
+                log("Brevo: BREVO_API_KEY not set - Brevo rows are skipped.")
             return 0
-        week_end = date.fromisoformat(a.week_ending) if a.week_ending else last_sunday()
-        if week_end.weekday() != 6:
-            raise ValueError(f"--week-ending must be a Sunday, got {week_end} ({week_end:%A})")
+        last_end = last_sunday()
         sys.path.insert(0, a.app_dir); os.chdir(a.app_dir)
         import app as app_module
-        total, by_caller = weekly_figures(app_module, week_end)
-        rows = build_rows(week_end, total, by_caller, os.environ.get("KPI_OWNER_ID", "18"))
-        if a.dry_run:
-            print(json.dumps(rows, indent=1)); return 0
-        need = [v for v in ("GRAPH_TENANT_ID", "GRAPH_CLIENT_ID", "GRAPH_CLIENT_SECRET") if not os.environ.get(v)]
-        if need:
-            raise RuntimeError("missing in env file: " + ", ".join(need))
-        g = Graph(os.environ["GRAPH_TENANT_ID"], os.environ["GRAPH_CLIENT_ID"], os.environ["GRAPH_CLIENT_SECRET"])
-        site_id = g.get(f"/sites/{os.environ.get('KPI_SITE', DEF_SITE)}?$select=id")["id"]
-        list_id = os.environ.get("KPI_LIST_ID", DEF_LIST)
-        done = existing_titles(g, site_id, list_id, week_end)
-        written = 0
-        for row in rows:
-            if row["Title"] in done:
-                log(f"skip (already written): {row['Title']}"); continue
-            g.post(f"/sites/{site_id}/lists/{list_id}/items", {"fields": row})
-            written += 1
-        log(f"week ending {week_end}: wrote {written} row(s), skipped {len(rows) - written}. "
-            f"Totals: " + ", ".join(f"{r['Metric']} {r['Value']}" for r in rows))
-        return 0
+        if a.backfill:
+            weeks = backfill_weeks(app_module, last_end, a.max_weeks)
+            if not weeks:
+                log("no calling data found - nothing to back-fill"); return 0
+            log(f"back-fill: {len(weeks)} week(s) from week ending {weeks[0]} to {weeks[-1]}" + (" (dry run)" if a.dry_run else ""))
+        else:
+            week_end = date.fromisoformat(a.week_ending) if a.week_ending else last_end
+            if week_end.weekday() != 6:
+                raise ValueError(f"--week-ending must be a Sunday, got {week_end} ({week_end:%A})")
+            weeks = [week_end]
+        g = site_id = list_id = None
+        if not a.dry_run:
+            if need_graph:
+                raise RuntimeError("missing in env file: " + ", ".join(need_graph))
+            g = Graph(os.environ["GRAPH_TENANT_ID"], os.environ["GRAPH_CLIENT_ID"], os.environ["GRAPH_CLIENT_SECRET"])
+            site_id = g.get(f"/sites/{os.environ.get('KPI_SITE', DEF_SITE)}?$select=id")["id"]
+            list_id = os.environ.get("KPI_LIST_ID", DEF_LIST)
+        earliest_written = None
+        for week_end in weeks:
+            total, by_caller = weekly_figures(app_module, week_end)
+            rows = build_rows(week_end, total, by_caller, owner)
+            brows = []
+            if brevo_key and not a.backfill:
+                try:
+                    totals, per, span = brevo_week(week_end, brevo_key, wf_ids)
+                    brows = build_brevo_rows(week_end, totals, per, span, owner, extra)
+                except Exception as e:
+                    brevo_failed = True
+                    log("BREVO ERROR (calling rows are still written):", repr(e))
+            if a.dry_run:
+                if a.backfill:
+                    log(f"week ending {week_end}: " + ", ".join(f"{r['Metric']} {r['Value']}" for r in rows))
+                else:
+                    print(json.dumps(rows + brows, indent=1))
+                continue
+            written = write_rows(g, site_id, list_id, week_end, rows)
+            if written and earliest_written is None:
+                earliest_written = week_end
+            bwritten = write_rows(g, site_id, list_id, week_end, brows) if brows else 0
+            log(f"week ending {week_end}: wrote {written} calling row(s), {bwritten} Brevo row(s). Totals: "
+                + ", ".join(f"{r['Metric']} {r['Value']}" for r in rows + brows))
+        if a.backfill and not a.dry_run:
+            log(f"back-fill finished. Earliest week written in this run: {earliest_written or 'none (all weeks were already there)'}")
+        return 1 if brevo_failed else 0
     except Exception as e:
         log("ERROR:", repr(e))
         return 1
