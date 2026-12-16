@@ -4392,13 +4392,17 @@ def api_search():
         if len(results)>=25: break
     return jsonify(results)
 
+def _split_regs(s):
+    """Registration numbers typed or pasted any way: commas, spaces, semicolons, | or new lines."""
+    return {t for t in re.split(r"[\s,;|]+", str(s or "")) if t}
+
 def _run_advanced_search(criteria, limit=50000):
     """Core advanced-search logic, usable both by the /api/advanced_search endpoint
     and by anything that needs to run a SAVED search live (e.g. the Daily Calling
     'Charity Search (saved)' source), since saved searches only store the filter
     criteria, not stale results."""
     nq=str(criteria.get("name","")).upper().strip()
-    rq_set={r.strip() for r in str(criteria.get("reg_number","")).split(",") if r.strip()}
+    rq_set=_split_regs(criteria.get("reg_number",""))
     pq=str(criteria.get("postcode","")).upper().strip()
     cq=str(criteria.get("county","")).upper().strip()
     areas=criteria.get("area_of_operation") or []
@@ -4636,7 +4640,7 @@ def api_ai_expand_search_terms():
     except Exception as e:
         return jsonify({"ok": False, "error": f"AI request failed: {str(e)[:200]}"}), 500
 
-@app.route("/api/advanced_search")
+@app.route("/api/advanced_search", methods=["GET", "POST"])
 def advanced_search():
     criteria = {
         "name": request.args.get("name",""), "reg_number": request.args.get("reg_number",""),
@@ -4652,6 +4656,15 @@ def advanced_search():
         "charity_type": request.args.get("charity_type",""),
         "accounts": request.args.get("accounts",""),
     }
+    if request.method == "POST":
+        # Filters come in the request body (a long list of registration numbers does not fit in a web address).
+        _b = request.get_json(silent=True) or {}
+        for _k in list(criteria.keys()):
+            if _k in _b and _b[_k] is not None: criteria[_k] = _b[_k]
+        try: limit = max(1, min(int(_b.get("limit", 50000)), 200000))
+        except: limit = 50000
+        results, truncated = _run_advanced_search(criteria, limit)
+        return jsonify({"charities":results,"count":len(results),"truncated":truncated,"limit":limit})
     try: limit = max(1, min(int(request.args.get("limit","50000")), 200000))
     except: limit = 50000
     results, truncated = _run_advanced_search(criteria, limit)
@@ -11969,7 +11982,7 @@ def api_calling_batch_generate():
         # available as extra narrowing filters on top of ANY source category ──
         nq = str(filters.get("name","")).upper().strip()
         if nq and nq not in str(c.get("name","")).upper(): return False
-        rqf = {r.strip() for r in str(filters.get("reg_number","")).split(",") if r.strip()}
+        rqf = _split_regs(filters.get("reg_number",""))
         if rqf and str(c.get("reg_number","")) not in rqf: return False
         pq = str(filters.get("postcode","")).upper().strip()
         if pq and not str(c.get("postcode","")).upper().startswith(pq): return False

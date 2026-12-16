@@ -1121,7 +1121,7 @@ select:focus{outline:none;border-color:var(--green)}
   <div id="adv-bar" style="display:none">
     <div class="adv-grid">
       <div class="adv-field"><label>Charity Name</label><input id="adv-name" placeholder="e.g. Age UK"></div>
-      <div class="adv-field"><label>Registration Number</label><input id="adv-reg" placeholder="e.g. 1195246,1190556,1190582"></div>
+      <div class="adv-field"><label>Registration Number</label><input id="adv-reg" placeholder="e.g. 1195246,1190556,1190582 (or paste a whole column)" onpaste="advRegPaste(event)"></div>
       <div class="adv-field"><label>Postcode (prefix)</label><input id="adv-postcode" placeholder="e.g. SW1A"></div>
       <div class="adv-field" style="position:relative"><label>Area of Operation</label>
         <button type="button" id="area-picker-btn-advsearch" onclick="openAreaPickerModal('advsearch')" style="width:100%;text-align:left;padding:7px 9px;border:1px solid var(--bd,#ccd3dc);border-radius:4px;font-family:inherit;font-size:13px;background:#fff;cursor:pointer">🌍 Select Area of Operation…</button>
@@ -7909,6 +7909,12 @@ const APP_NAME = "9 Mountains Prospecting & Cold-Calling Dashboard";
 // Newest first. Bump the decimal for routine releases; reserve a major bump (2.0)
 // for a genuinely big release. Each entry: {v, date, title, changes:[...]}.
 const CHANGELOG = [
+  {v:"3.4",date:"2026-12-16",title:"Charity Search: long lists of registration numbers + Ask AI with numbers",changes:[
+      "Advanced Search no longer fails with \u201CUnexpected token \u2018<\u2019\u201D when you filter by hundreds of registration numbers \u2014 the filters now travel in the request body instead of the web address.",
+      "Registration numbers can be separated by commas, spaces or new lines, and pasting a whole column into the Registration Number box turns it into a clean comma list.",
+      "Ask AI now recognises pasted registration numbers and fills the Registration Number box without calling AI; a long brief with numbers inside sends only its wording to AI.",
+      "Server errors are now shown as a readable message instead of a technical one."
+    ]},
   {v:"3.3",date:"2026-12-14",title:"Notification rules can add a note in Maximizer",changes:[
       "Each rule has a new tick box: \u201CAlso add a note to the charity in Maximizer\u201D. When the email is sent, the note (who it went to, subject and full text) is added against the charity, and the Maximizer entry is created first if the charity isn\u2019t there yet. Switched on for the standard Meeting Secured rule."
     ]},
@@ -9566,10 +9572,26 @@ function suggestAiTerms(){
   document.getElementById('ai-terms-list').innerHTML='';
   const fbox=document.getElementById('ai-terms-filters'); if(fbox) fbox.innerHTML='';
   document.getElementById('ai-terms-insert-btn').style.display='none';
+  // Pasted registration numbers: use them directly instead of asking AI to "understand" a list of numbers.
+  const _regNums=[...new Set(need.match(/\b\d{5,8}\b/g)||[])];
+  let _needSent=need;
+  if(_regNums.length>=3){
+    const _rest=need.replace(/\b\d{5,8}\b/g,' ').replace(/[^A-Za-z]+/g,' ').trim();
+    const _words=_rest?_rest.split(' ').filter(w=>w.length>2).length:0;
+    if(_words<=12){
+      _aiTerms=[]; _aiFilters={reg_numbers:_regNums};
+      status.textContent=_regNums.length+' registration numbers found — no AI needed. Tick below to fill the Registration Number box.'; status.style.color='var(--t2)';
+      if(fbox) fbox.innerHTML='<div style="font-size:12px;font-weight:700;color:var(--t2);margin-bottom:4px">Fill this filter</div>'+
+        '<label style="display:flex;align-items:center;gap:7px;padding:3px 0;font-size:13px"><input type="checkbox" class="ai-filter-chk" data-k="reg_number" checked> <span style="min-width:120px;color:var(--t3)">Registration numbers</span> <b>'+_regNums.length+' charities</b></label>';
+      document.getElementById('ai-terms-insert-btn').style.display='';
+      return;
+    }
+    _needSent=_rest;          // long brief with numbers inside: AI gets only the wording
+  }
   fetch('/api/ai/expand_search_terms',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({need})}).then(r=>r.json()).then(d=>{
+    body:JSON.stringify({need:_needSent})}).then(_advJson).then(d=>{
       if(!d.ok){ status.textContent='⚠ '+(d.error||'Could not get suggestions'); status.style.color='var(--red)'; return; }
-      _aiTerms=d.terms||[]; _aiFilters=d.filters||{};
+      _aiTerms=d.terms||[]; _aiFilters=d.filters||{}; if(_regNums.length>=3) _aiFilters.reg_numbers=_regNums;
       status.textContent=(_aiTerms.length?_aiTerms.length+' terms suggested. ':'No topic terms needed — only filters. ')+'Untick anything that doesn’t look right, then apply.';
       status.style.color='var(--t2)';
       // Other filters the AI found in the brief (location / income / expenditure / type)
@@ -9583,6 +9605,7 @@ function suggestAiTerms(){
       if(f.reg_date_from) rows.push(['reg_date_from','Registered from',f.reg_date_from]);
       if(f.reg_date_to) rows.push(['reg_date_to','Registered to',f.reg_date_to]);
       if(f.accounts) rows.push(['accounts','Accounts',f.accounts==='filed'?'Has filed accounts':'Never filed accounts']);
+      if((f.reg_numbers||[]).length) rows.push(['reg_number','Registration numbers',f.reg_numbers.length+' charities']);
       if(fbox && rows.length){
         fbox.innerHTML='<div style="font-size:12px;font-weight:700;color:var(--t2);margin-bottom:4px">Also fill these filters</div>'+
           rows.map(r=>`<label style="display:flex;align-items:center;gap:7px;padding:3px 0;font-size:13px">
@@ -9629,7 +9652,24 @@ function insertAiTerms(){
   if(on.has('reg_date_from')) set('adv-date-from',f.reg_date_from);
   if(on.has('reg_date_to')) set('adv-date-to',f.reg_date_to);
   if(on.has('accounts')) set('adv-accounts',f.accounts);
+  if(on.has('reg_number')) set('adv-reg',(f.reg_numbers||[]).join(','));
   closeAiTermsModal();
+}
+async function _advJson(r){
+  const t=await r.text();
+  try{ return JSON.parse(t); }
+  catch(e){ throw new Error('The server sent back an error ('+r.status+') instead of results. Please reload the page and try again.'); }
+}
+function advRegPaste(e){
+  // A pasted column (or any mix of commas / spaces / new lines) becomes a clean comma list.
+  const t=(e.clipboardData||window.clipboardData).getData('text')||'';
+  const parts=t.split(/[\s,;|]+/).filter(Boolean);
+  if(parts.length<2) return;
+  e.preventDefault();
+  const el=e.target, a=el.selectionStart, b=el.selectionEnd, cur=el.value;
+  const before=cur.slice(0,a).replace(/[\s,]+$/,''), after=cur.slice(b).replace(/^[\s,]+/,'');
+  el.value=(before?before+',':'')+parts.join(',')+(after?','+after:'');
+  el.dispatchEvent(new Event('input',{bubbles:true}));
 }
 function doAdv(){
   const areas=areaPickerGetValues('advsearch');
@@ -9637,9 +9677,12 @@ function doAdv(){
   const whoSel=areaPickerGetValues('advsearch_who');
   const howSel=areaPickerGetValues('advsearch_how');
   const p=new URLSearchParams({name:v('adv-name'),reg_number:v('adv-reg'),postcode:v('adv-postcode'),location:v('adv-location'),area_of_operation:areas.join(','),what_class:whatSel.join(','),who_class:whoSel.join(','),how_class:howSel.join(','),what:v('adv-what'),reg_status:v('adv-status'),charity_type:v('adv-type'),inc_min:v('adv-inc-min'),inc_max:v('adv-inc-max'),exp_min:v('adv-exp-min'),exp_max:v('adv-exp-max'),reg_date_from:v('adv-date-from'),reg_date_to:v('adv-date-to'),accounts:v('adv-accounts'),limit:'50000'});
-  console.log('[Advanced Search] full request URL:', '/api/advanced_search?'+p.toString());
+  const _body={}; p.forEach((val,k)=>{_body[k]=val;});
+  _body.reg_number=(_body.reg_number||'').split(/[\s,;|]+/).filter(Boolean).join(',');
+  _body.area_of_operation=areas; _body.what_class=whatSel; _body.who_class=whoSel; _body.how_class=howSel;
+  console.log('[Advanced Search] sending filters:', Object.keys(_body).filter(k=>_body[k]&&_body[k].length).join(', '), '| reg numbers:', _body.reg_number?_body.reg_number.split(',').length:0);
   showSL();
-  fetch('/api/advanced_search?'+p).then(r=>r.json()).then(d=>{
+  fetch('/api/advanced_search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(_body)}).then(_advJson).then(d=>{
     sAll=d.charities||[];
     renderSR(sAll,1);
     let msgHtml='';
