@@ -4460,16 +4460,27 @@ def _run_advanced_search(criteria, limit=50000):
           "organisation_number","charity_company_registration_number","linked_charity_number",
           "latest_acc_fin_period_start_date","latest_acc_fin_period_end_date",
           "latest_expenditure","charity_gift_aid","charity_has_land"}
+    rq_norm = {t.lstrip("0") for t in rq_set if t.lstrip("0")}
+    reg_claimed = set()          # numbers that ARE some charity's registration number
     results=[]
     truncated=False
     for row in stream_zip_csv(CHARITY_URL,COLS):
+        if rq_set:
+            _r0 = row.get("registered_charity_number","").strip()
+            if _r0 in rq_set: reg_claimed.add(_r0)
         st=row.get("charity_registration_status","").upper().strip()
         if sq=="registered" and st not in ("REGISTERED","R"): continue
         if sq=="removed" and st not in ("REMOVED","D"): continue
         name=row.get("charity_name","")
         if nq and nq not in name.upper(): continue
         reg=row.get("registered_charity_number","").strip()
-        if rq_set and reg not in rq_set: continue
+        _via_other = ""
+        if rq_set and reg not in rq_set:
+            _org = str(row.get("organisation_number","")).strip().lstrip("0")
+            _co = str(row.get("charity_company_registration_number","")).strip().lstrip("0")
+            if _co and _co in rq_norm: _via_other = "company:" + _co
+            elif _org and _org in rq_norm: _via_other = "org:" + _org
+            else: continue
         if area_regs is not None and reg not in area_regs: continue
         if what_class_regs is not None and reg not in what_class_regs: continue
         if who_class_regs is not None and reg not in who_class_regs: continue
@@ -4512,10 +4523,19 @@ def _run_advanced_search(criteria, limit=50000):
                         "fin_year_end":row.get("latest_acc_fin_period_end_date","")[:10],
                         "latest_expenditure":row.get("latest_expenditure",""),
                         "gift_aid":row.get("charity_gift_aid",""),
-                        "has_land":row.get("charity_has_land","")})
+                        "has_land":row.get("charity_has_land",""),
+                        "_via_other":_via_other})
         if len(results)>=limit:
             truncated=True
             break
+    if rq_set:
+        # A number that is a real registration number never also counts as someone's company number.
+        results = [r for r in results if not r.get("_via_other") or r["_via_other"].split(":",1)[1] not in reg_claimed]
+        for r in results:
+            _v = r.pop("_via_other", "")
+            if _v: r["matched_by"] = "Company no." if _v.startswith("company") else "Organisation no."
+    else:
+        for r in results: r.pop("_via_other", None)
     return results, truncated
 
 @app.route("/api/ai/expand_search_terms", methods=["POST"])

@@ -7909,6 +7909,10 @@ const APP_NAME = "9 Mountains Prospecting & Cold-Calling Dashboard";
 // Newest first. Bump the decimal for routine releases; reserve a major bump (2.0)
 // for a genuinely big release. Each entry: {v, date, title, changes:[...]}.
 const CHANGELOG = [
+  {v:"3.4.1",date:"2026-12-16",title:"Registration Number box also finds company and organisation numbers",changes:[
+      "Numbers that are not charity registration numbers are now also tried as Companies House numbers (leading zeros ignored, so 5143771 finds 05143771) and as Charity Commission organisation numbers. A registration number always wins.",
+      "The page says how many were matched that way, and warns when none of a long list matched anything."
+    ]},
   {v:"3.4",date:"2026-12-16",title:"Charity Search: long lists of registration numbers + Ask AI with numbers",changes:[
       "Advanced Search no longer fails with \u201CUnexpected token \u2018<\u2019\u201D when you filter by hundreds of registration numbers \u2014 the filters now travel in the request body instead of the web address.",
       "Registration numbers can be separated by commas, spaces or new lines, and pasting a whole column into the Registration Number box turns it into a clean comma list.",
@@ -9701,6 +9705,9 @@ function doAdv(){
     if(d.truncated){
       msgHtml+=`<div style="background:#fef3c7;color:#92400e;padding:10px 14px;border-radius:6px;border:1px solid #fcd34d;font-size:13px;margin-top:10px">⚠ Showing first ${d.limit.toLocaleString()} matches. Narrow your filters to see all.</div>`;
     }
+    {const _vo=(sAll||[]).filter(x=>x.matched_by).length, _rn=(v('adv-reg').match(/[^\s,;|]+/g)||[]).length;
+     if(_vo) msgHtml+=`<div style="background:#eaf2fb;color:#1e3a5f;padding:8px 14px;border-radius:6px;border:1px solid #c9dcf0;font-size:12px;margin-top:10px">\u2139 ${_vo} of the ${_rn} numbers matched a charity\u2019s <b>company number</b> or <b>organisation number</b> rather than its registration number.</div>`;
+     else if(_rn>=3 && !(sAll||[]).length) msgHtml+=`<div style="background:#fef3c7;color:#92400e;padding:8px 14px;border-radius:6px;border:1px solid #fcd34d;font-size:12px;margin-top:10px">\u26A0 None of the ${_rn} numbers matched a charity registration, company or organisation number. Check the numbers, and that Registration Status and the date filters are not excluding them.</div>`;}
     document.getElementById('s-msg').innerHTML=msgHtml;
   }).catch(e=>showSE(e.message));
 }
